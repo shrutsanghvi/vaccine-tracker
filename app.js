@@ -26,7 +26,9 @@ function shift(s, at, sign = 1) {
   return toStr(d);
 }
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const fmt = s => { if (!s) return '—'; const d = parse(s); return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`; };
+const fmtDay = s => { if (!s) return '—'; const d = parse(s); return `${DAYS[d.getDay()]}, ${d.getDate()} ${MONTHS[d.getMonth()]}`; };
 const fmtTs = ts => { const d = new Date(ts); return `${fmt(toStr(d))}, ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 function ageStr(dob, ref = today()) {
   const days = diffDays(ref, dob);
@@ -51,6 +53,8 @@ function save() { localStorage.setItem(DB_KEY, JSON.stringify(db)); }
 function load() {
   try { db = JSON.parse(localStorage.getItem(DB_KEY)); } catch (e) { db = null; }
   if (!db || db.version !== 2) { db = seed(); save(); }
+  if (!db.holidays) db.holidays = {};
+  db.patients.forEach(p => { if (!p.reschedules) p.reschedules = {}; });
   try { session = JSON.parse(localStorage.getItem(SESSION_KEY)); } catch (e) { session = null; }
 }
 function setSession(s) { session = s; s ? localStorage.setItem(SESSION_KEY, JSON.stringify(s)) : localStorage.removeItem(SESSION_KEY); }
@@ -69,6 +73,21 @@ function log(text) {
 }
 const getP = id => db.patients.find(p => p.id === id);
 
+/* ---------- Holidays & working-day rules ---------- */
+const isSunday = s => parse(s).getDay() === 0;
+const isHoliday = s => Boolean(db && db.holidays && db.holidays[s]);
+const isClosed = s => isSunday(s) || isHoliday(s);
+function nextWorkingDay(s) {
+  let d = s;
+  for (let i = 0; i < 60 && isClosed(d); i++) d = addDays(d, 1);
+  return d;
+}
+function nextWeekday(fromDate, weekday) { // 0=Sun..6=Sat; always at least 1 day after fromDate
+  let d = addDays(fromDate, 1);
+  while (parse(d).getDay() !== weekday) d = addDays(d, 1);
+  return nextWorkingDay(d);
+}
+
 /* ---------- Vaccine status engine ---------- */
 /* Age-dependent HPV schedule: 2 doses (0, 6 mo) if started at 9–14 y, 3 doses (0, 1, 6 mo) if started at ≥15 y */
 function customDue(p, v, T) {
@@ -81,17 +100,21 @@ function customDue(p, v, T) {
 }
 function doseInfo(p, v, T = today()) {
   const c = customDue(p, v, T);
-  const due = c ? c.due : shift(p.dob, v.at);
+  const rawDue = c ? c.due : shift(p.dob, v.at);
   const g = p.doses[v.key];
-  if (g) return { due, status: 'given', given: g };
-  if (c && c.na) return { due, status: 'na' };
-  if (v.skipIf.some(k => p.doses[k])) return { due, status: 'na' };
-  if (v.maxDays != null && diffDays(T, p.dob) > v.maxDays) return { due, status: 'missed' };
+  if (g) return { due: rawDue, rawDue, status: 'given', given: g };
+  if (c && c.na) return { due: rawDue, rawDue, status: 'na' };
+  if (v.skipIf.some(k => p.doses[k])) return { due: rawDue, rawDue, status: 'na' };
+  if (v.maxDays != null && diffDays(T, p.dob) > v.maxDays) return { due: rawDue, rawDue, status: 'missed' };
+  const res = p.reschedules && p.reschedules[v.key];
+  const baseDue = res ? res.date : rawDue;
+  const due = nextWorkingDay(baseDue);
+  const shiftedFrom = due !== baseDue ? baseDue : null;
   const dd = diffDays(due, T);
-  if (dd > 7) return { due, status: 'scheduled', dd };
-  if (dd > 0) return { due, status: 'soon', dd };
-  if (dd === 0) return { due, status: 'due', dd };
-  return { due, status: 'overdue', dd };
+  if (dd > 7) return { due, rawDue, res, shiftedFrom, status: 'scheduled', dd };
+  if (dd > 0) return { due, rawDue, res, shiftedFrom, status: 'soon', dd };
+  if (dd === 0) return { due, rawDue, res, shiftedFrom, status: 'due', dd };
+  return { due, rawDue, res, shiftedFrom, status: 'overdue', dd };
 }
 function summary(p, T = today()) {
   const items = SCHEDULE.map(v => ({ v, ...doseInfo(p, v, T) }));
@@ -169,7 +192,7 @@ function seed() {
       id: 'VT-' + (1001 + i), name: `${first} ${sur}`, gender, dob,
       parent: `${pick(parents)} ${sur}`,
       phone: i === 0 ? '9876543210' : String(9000000000 + Math.floor(r() * 999999999)),
-      address: pick(areas), notes: '', doses: {}, calls: [],
+      address: pick(areas), notes: '', doses: {}, calls: [], reschedules: {},
       createdBy: pick(doctors), createdAt: dob,
     };
     SCHEDULE.forEach(v => {
@@ -203,14 +226,25 @@ function seed() {
     { ts: now - 3600e3 * 20, user: 'Ramesh Kumar', role: 'staff', text: 'Logged reminder calls for overdue patients' },
     { ts: now - 3600e3 * 26, user: 'Anil Mehta', role: 'admin', text: 'Demo database created' },
   ];
-  return { version: 2, users, patients, activity, nextId: 1001 + kids.length, seededOn: T };
+  return { version: 2, users, patients, holidays: {}, activity, nextId: 1001 + kids.length, seededOn: T };
+}
+
+/* Patients scheduled for a specific date (using effective due date after reschedules & Sunday/holiday shifts) */
+function dayPatients(d, T = today()) {
+  const rows = [];
+  db.patients.forEach(p => {
+    const items = SCHEDULE.map(v => ({ v, ...doseInfo(p, v, T) }))
+      .filter(i => i.due === d && !['given', 'na', 'missed'].includes(i.status));
+    if (items.length) rows.push({ p, items });
+  });
+  return rows;
 }
 
 /* ---------- Navigation ---------- */
 const NAV = {
-  admin: [['overview', 'Overview', '📊'], ['patients', 'Patients', '👶'], ['add', 'Add Patient', '➕'], ['calls', 'Call List', '📞'], ['upcoming', 'Upcoming', '🗓️'], ['users', 'Users & Logins', '👥'], ['schedule', 'Vaccine Schedule', '📅'], ['activity', 'Activity Log', '📝']],
-  doctor: [['dashboard', 'Dashboard', '🩺'], ['patients', 'Patients', '👶'], ['add', 'Add Patient', '➕'], ['upcoming', 'Upcoming', '🗓️'], ['schedule', 'Vaccine Schedule', '📅']],
-  staff: [['calls', "Today's Calls", '📞'], ['upcoming', 'Upcoming', '🗓️'], ['patients', 'Patients', '👶'], ['add', 'Add Patient', '➕'], ['schedule', 'Vaccine Schedule', '📅']],
+  admin: [['overview', 'Overview', '📊'], ['daily', 'Daily Schedule', '📆'], ['patients', 'Patients', '👶'], ['add', 'Add Patient', '➕'], ['calls', 'Call List', '📞'], ['upcoming', 'Upcoming', '🗓️'], ['users', 'Users & Logins', '👥'], ['schedule', 'Vaccine Schedule', '📅'], ['activity', 'Activity Log', '📝']],
+  doctor: [['dashboard', 'Dashboard', '🩺'], ['daily', 'Daily Schedule', '📆'], ['patients', 'Patients', '👶'], ['add', 'Add Patient', '➕'], ['upcoming', 'Upcoming', '🗓️'], ['schedule', 'Vaccine Schedule', '📅']],
+  staff: [['daily', 'Daily Schedule', '📆'], ['calls', "Today's Calls", '📞'], ['upcoming', 'Upcoming', '🗓️'], ['patients', 'Patients', '👶'], ['add', 'Add Patient', '➕'], ['schedule', 'Vaccine Schedule', '📅']],
   parent: [['mycard', 'My Vaccines', '💉'], ['schedule', 'Vaccine Schedule', '📅']],
 };
 const ROLE_LABEL = { admin: 'Administrator', doctor: 'Doctor', staff: 'Front-desk Staff', parent: 'Parent / Guardian' };
@@ -329,6 +363,7 @@ const VIEWS = {
               <div class="grow"><b>${esc(p.name)}</b> <span class="muted">${p.id} · ${ageStr(p.dob)}</span>
                 <div class="chips">${vaxChips([...s.overdue, ...s.due])}</div></div>
               ${visits.includes(p) ? '<span class="pill blue">Visit confirmed</span>' : ''}
+              <button class="btn sm" data-act="move" data-id="${p.id}" data-keys="${[...s.overdue, ...s.due].map(i => i.v.key).join(',')}">📅 Move</button>
               ${can.give(u) ? `<button class="btn sm primary" data-act="give" data-id="${p.id}">Vaccinate</button>` : ''}
             </div>`).join('')}</div>` : empty('No children due today.')}
         </div>
@@ -440,24 +475,125 @@ const VIEWS = {
         </div>`).join('')}</div>` : empty(tab === 'pending' ? 'All calls done for today. Great work!' : 'No calls logged yet today.', tab === 'pending' ? '🎉' : '📞')}`];
   },
 
+  /* Daily Schedule + Holiday manager */
+  daily(u) {
+    const T = today();
+    const d = ui.params.date || nextWorkingDay(T);
+    const sun = isSunday(d), hol = isHoliday(d), closed = sun || hol;
+    const rows = dayPatients(d, T);
+    const nextOpen = closed ? nextWorkingDay(d) : null;
+    // 7-day strip starting from min(T, d) or 1 day before d
+    const stripStart = d < T ? d : T;
+    const strip = [];
+    for (let i = 0; i < 7; i++) {
+      const sd = addDays(stripStart, i);
+      const cnt = dayPatients(sd, T).length;
+      strip.push({ sd, cnt, sun: isSunday(sd), hol: isHoliday(sd) });
+    }
+    const holidays = Object.entries(db.holidays || {}).sort((a, b) => a[0].localeCompare(b[0]));
+    return ['Daily Schedule', `
+      <div class="card day-bar">
+        <div class="day-nav">
+          <button class="btn sm" data-act="daygo" data-date="${addDays(d, -1)}">← Prev</button>
+          <button class="btn sm ${d === T ? 'primary' : ''}" data-act="daygo" data-date="${T}">Today</button>
+          <button class="btn sm" data-act="daygo" data-date="${addDays(d, 1)}">Next →</button>
+          <input type="date" id="daypicker" value="${d}" />
+        </div>
+        <div class="day-actions">
+          ${sun ? '<span class="pill dark">Sunday · Weekly Off</span>' :
+            hol ? `<span class="pill red">🏖️ Holiday: ${esc(db.holidays[d])}</span> <button class="btn sm" data-act="unholiday" data-date="${d}">Remove holiday</button>` :
+            `<button class="btn sm danger" data-act="markholiday" data-date="${d}">🏖️ Mark as Holiday</button>`}
+        </div>
+      </div>
+
+      <div class="day-strip">
+        ${strip.map(x => `
+          <button class="day-tile ${x.sd === d ? 'active' : ''} ${x.sun || x.hol ? 'closed' : ''}" data-act="daygo" data-date="${x.sd}">
+            <small>${DAYS[parse(x.sd).getDay()]}${x.sd === T ? ' · Today' : ''}</small>
+            <b>${parse(x.sd).getDate()} ${MONTHS[parse(x.sd).getMonth()]}</b>
+            ${x.sun ? '<span class="tag dark">Closed</span>' : x.hol ? `<span class="tag red">Holiday</span>` : `<span class="tag ${x.cnt ? 'pri' : ''}">${x.cnt} ${x.cnt === 1 ? 'patient' : 'patients'}</span>`}
+          </button>`).join('')}
+      </div>
+
+      ${closed ? `
+        <div class="alert orange closed-banner">
+          <div>
+            <b>${sun ? 'Sunday — Clinic Closed' : `Holiday — ${esc(db.holidays[d])}`}</b><br/>
+            All vaccinations scheduled for ${fmtDay(d)} automatically move to the next working day: <b>${fmtDay(nextOpen)}</b> (skipping Sundays &amp; holidays).
+          </div>
+          <button class="btn sm primary" data-act="daygo" data-date="${nextOpen}">View ${fmtDay(nextOpen)} →</button>
+        </div>` : ''}
+
+      <div class="grid2 wide-left">
+        <div class="card">
+          <div class="card-h">
+            <h3>${fmtDay(d)}, ${parse(d).getFullYear()}</h3>
+            <span class="muted">${rows.length} ${rows.length === 1 ? 'patient' : 'patients'} scheduled</span>
+          </div>
+          ${rows.length ? `<div class="list">${rows.map(({ p, items }) => {
+            const moved = items.find(i => i.res);
+            const shifted = items.find(i => i.shiftedFrom);
+            const keys = items.map(i => i.v.key).join(',');
+            return `
+            <div class="row-item day-row" data-act="open" data-id="${p.id}">
+              <div class="avatar sm ${p.gender === 'F' ? 'f' : 'm'}">${esc(initials(p.name))}</div>
+              <div class="grow">
+                <b>${esc(p.name)}</b> <span class="muted">${p.id} · ${ageStr(p.dob)} · ${esc(p.parent)} · ${esc(p.phone)}</span>
+                <div class="chips">${vaxChips(items)}</div>
+                <div class="shift-meta">
+                  ${moved ? `<span class="pill blue">Moved${moved.res.note ? ': ' + esc(moved.res.note) : ''}</span>` : ''}
+                  ${shifted ? `<span class="pill orange">Auto-shifted from ${fmtDay(shifted.shiftedFrom)} (${isSunday(shifted.shiftedFrom) ? 'Sunday' : 'Holiday'})</span>` : ''}
+                </div>
+              </div>
+              <div class="row-btns">
+                <button class="btn sm" data-act="move" data-id="${p.id}" data-from="${d}" data-keys="${keys}">📅 Move</button>
+                ${can.give(u) ? `<button class="btn sm primary" data-act="give" data-id="${p.id}" data-date="${d}">💉 Vaccinate</button>` : ''}
+                ${can.call(u) ? `<button class="btn sm" data-act="logcall" data-id="${p.id}">📞</button>` : ''}
+              </div>
+            </div>`;
+          }).join('')}</div>` : empty(closed ? 'Clinic is closed on this date.' : `No patients scheduled for ${fmtDay(d)}.`, closed ? '🏖️' : '📆')}
+        </div>
+
+        <div class="card">
+          <div class="card-h"><h3>Holidays</h3><span class="muted">Sundays closed automatically</span></div>
+          <form data-form="holiday" class="form" style="margin-bottom:14px">
+            <label>Date<input type="date" name="date" required min="${T}" value="${closed ? nextWorkingDay(d) : d}" /></label>
+            <label>Reason / Holiday name<input name="reason" placeholder="e.g. Diwali, Clinic Closed, Leave" /></label>
+            <button class="btn primary block">🏖️ Mark as Holiday</button>
+          </form>
+          ${holidays.length ? `<div class="list">${holidays.map(([hd, reason]) => `
+            <div class="act" style="align-items:center">
+              <div class="grow"><b>${fmtDay(hd)}, ${parse(hd).getFullYear()}</b><small>${esc(reason)} · shifted to ${fmtDay(nextWorkingDay(hd))}</small></div>
+              <button class="btn xs" data-act="daygo" data-date="${hd}">View</button>
+              <button class="btn xs danger" data-act="unholiday" data-date="${hd}">Remove</button>
+            </div>`).join('')}</div>` : '<p class="muted small">No holidays marked yet. Sundays are automatically skipped.</p>'}
+        </div>
+      </div>`];
+  },
+
   /* Upcoming 7 days */
   upcoming(u) {
     const T = today();
     const days = [];
     for (let i = 1; i <= 7; i++) {
       const d = addDays(T, i);
-      const rows = [];
-      db.patients.forEach(p => { const items = SCHEDULE.map(v => ({ v, ...doseInfo(p, v, T) })).filter(i => i.due === d && !['given', 'na', 'missed'].includes(i.status)); if (items.length) rows.push({ p, items }); });
-      const visits = db.patients.filter(p => { const l = p.calls[p.calls.length - 1]; return l && l.nextDate === d; });
-      days.push({ d, rows, visits });
+      const rows = dayPatients(d, T);
+      const visits = db.patients.filter(p => { const l = p.calls[p.calls.length - 1]; return l && l.nextDate === d && !rows.some(r => r.p.id === p.id); });
+      days.push({ d, rows, visits, sun: isSunday(d), hol: isHoliday(d) });
     }
-    return ['Upcoming — next 7 days', days.map(({ d, rows, visits }) => `
+    return ['Upcoming — next 7 days', days.map(({ d, rows, visits, sun, hol }) => `
       <div class="card">
-        <div class="card-h"><h3>${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][parse(d).getDay()]}, ${fmt(d)}</h3><span class="muted">${rows.length} due${visits.length ? ` · ${visits.length} rescheduled visit(s)` : ''}</span></div>
+        <div class="card-h">
+          <h3>${DAYS[parse(d).getDay()]}, ${fmt(d)} ${sun ? '<span class="pill dark">Sunday · Closed</span>' : hol ? `<span class="pill red">Holiday · ${esc(db.holidays[d])}</span>` : ''}</h3>
+          <div style="display:flex;gap:8px;align-items:center">
+            <span class="muted">${rows.length} due${visits.length ? ` · ${visits.length} call visit(s)` : ''}</span>
+            <button class="btn xs" data-act="daygo" data-date="${d}">Open day →</button>
+          </div>
+        </div>
         ${rows.length || visits.length ? `<div class="list">
-          ${rows.map(({ p, items }) => `<div class="row-item" data-act="open" data-id="${p.id}"><div class="avatar sm ${p.gender === 'F' ? 'f' : 'm'}">${esc(initials(p.name))}</div><div class="grow"><b>${esc(p.name)}</b> <span class="muted">${p.id} · ${esc(p.parent)} · ${esc(p.phone)}</span><div class="chips">${vaxChips(items)}</div></div></div>`).join('')}
+          ${rows.map(({ p, items }) => `<div class="row-item" data-act="open" data-id="${p.id}"><div class="avatar sm ${p.gender === 'F' ? 'f' : 'm'}">${esc(initials(p.name))}</div><div class="grow"><b>${esc(p.name)}</b> <span class="muted">${p.id} · ${esc(p.parent)} · ${esc(p.phone)}</span><div class="chips">${vaxChips(items)}</div></div><button class="btn sm" data-act="move" data-id="${p.id}" data-from="${d}" data-keys="${items.map(i => i.v.key).join(',')}">📅 Move</button></div>`).join('')}
           ${visits.map(p => `<div class="row-item" data-act="open" data-id="${p.id}"><span class="pill blue">Rescheduled</span><div class="grow"><b>${esc(p.name)}</b> <span class="muted">${p.id} · ${esc(p.calls[p.calls.length - 1].note || '')}</span></div></div>`).join('')}
-        </div>` : '<p class="muted small">Nothing scheduled.</p>'}
+        </div>` : `<p class="muted small">${sun || hol ? `Clinic closed — moved to ${fmtDay(nextWorkingDay(d))}.` : 'Nothing scheduled.'}</p>`}
       </div>`).join('')];
   },
 
@@ -583,14 +719,14 @@ function patientDetail(p, u) {
   ${s.overdue.length ? `<div class="alert red">⚠️ ${s.overdue.length} dose(s) overdue: <b>${s.overdue.map(i => esc(i.v.name)).join(', ')}</b>. ${parent ? 'Please visit the clinic as soon as possible.' : ''}</div>` : ''}
   ${s.due.length ? `<div class="alert orange">⏰ Due today: <b>${s.due.map(i => esc(i.v.name)).join(', ')}</b></div>` : ''}
   <div class="card flush">
-    <table class="table sched"><thead><tr><th>Age</th><th>Vaccine</th><th>Due date</th><th>Status</th><th>Given on / by</th>${can.give(u) ? '<th></th>' : ''}</tr></thead><tbody>
+    <table class="table sched"><thead><tr><th>Age</th><th>Vaccine</th><th>Due date</th><th>Status</th><th>Given on / by</th>${can.edit(u) ? '<th></th>' : ''}</tr></thead><tbody>
     ${Object.entries(groups).map(([age, items]) => items.map((i, k) => `<tr class="st-${i.status}">
       ${k === 0 ? `<td rowspan="${items.length}" class="age-cell">${esc(age)}</td>` : ''}
       <td><b>${esc(i.v.name)}</b><small><span class="gu">${esc(i.v.gu)}</span> · ${esc(i.v.protects)}</small></td>
-      <td>${fmt(i.due)}</td>
+      <td>${fmt(i.due)}${i.res ? `<small class="muted">Moved${i.res.note ? ' · ' + esc(i.res.note) : ''}</small>` : i.shiftedFrom ? `<small class="muted">From ${fmtDay(i.shiftedFrom)}</small>` : ''}</td>
       <td>${pill(i.status, i.status === 'overdue' ? `${-i.dd}d` : i.status === 'soon' ? `in ${i.dd}d` : '')}</td>
       <td>${i.given ? `${fmt(i.given.date)}<small>${esc(i.given.by)}${i.given.batch ? ' · ' + esc(i.given.batch) : ''}</small>` : '<span class="muted">—</span>'}</td>
-      ${can.give(u) ? `<td class="right">${i.status === 'given' ? `<button class="btn xs ghost" data-act="undo" data-id="${p.id}" data-key="${i.v.key}" title="Undo">Undo</button>` : i.status !== 'missed' ? `<button class="btn xs ${['due', 'overdue'].includes(i.status) ? 'primary' : ''}" data-act="give" data-id="${p.id}" data-key="${i.v.key}">Mark given</button>` : ''}</td>` : ''}
+      ${can.edit(u) ? `<td class="right">${i.status === 'given' ? (can.give(u) ? `<button class="btn xs ghost" data-act="undo" data-id="${p.id}" data-key="${i.v.key}" title="Undo">Undo</button>` : '') : !['missed', 'na'].includes(i.status) ? `<button class="btn xs" data-act="move" data-id="${p.id}" data-from="${i.due}" data-keys="${i.v.key}">Move</button> ${can.give(u) ? `<button class="btn xs ${['due', 'overdue'].includes(i.status) ? 'primary' : ''}" data-act="give" data-id="${p.id}" data-key="${i.v.key}">Mark given</button>` : ''}` : ''}</td>` : ''}
     </tr>`).join('')).join('')}
     </tbody></table>
   </div>
@@ -610,21 +746,76 @@ function toast(msg, type = 'ok') {
   $('#toast-root').appendChild(el); setTimeout(() => el.classList.add('out'), 2600); setTimeout(() => el.remove(), 3000);
 }
 
-function giveModal(pid, key) {
+function giveModal(pid, key, forDate) {
   const p = getP(pid), T = today();
   const s = summary(p, T);
-  let opts = s.items.filter(i => ['due', 'overdue', 'soon'].includes(i.status));
+  let opts = s.items.filter(i => ['due', 'overdue', 'soon'].includes(i.status) || (forDate && i.due === forDate && !['given', 'na', 'missed'].includes(i.status)));
   if (key && !opts.some(i => i.v.key === key)) opts = [s.items.find(i => i.v.key === key), ...opts];
   modal(`💉 Record vaccination — ${esc(p.name)}`, `
     <form data-form="give" class="form">
       <input type="hidden" name="pid" value="${p.id}" />
-      <div class="checks">${opts.map(i => `<label class="check"><input type="checkbox" name="keys" value="${i.v.key}" ${(key ? i.v.key === key : ['due', 'overdue'].includes(i.status)) ? 'checked' : ''} /><span><b>${esc(i.v.name)}</b><small>Due ${fmt(i.due)} · ${esc(i.v.route)}</small></span>${pill(i.status)}</label>`).join('')}</div>
+      <div class="checks">${opts.map(i => `<label class="check"><input type="checkbox" name="keys" value="${i.v.key}" ${(key ? i.v.key === key : (forDate ? i.due === forDate : ['due', 'overdue'].includes(i.status))) ? 'checked' : ''} /><span><b>${esc(i.v.name)}</b><small>Due ${fmt(i.due)} · ${esc(i.v.route)}</small></span>${pill(i.status)}</label>`).join('')}</div>
       <div class="two">
         <label>Date given<input type="date" name="date" value="${T}" max="${T}" min="${p.dob}" required /></label>
         <label>Batch / Lot no.<input name="batch" placeholder="Optional" /></label>
       </div>
       <label>Notes<input name="notes" placeholder="e.g. No adverse reaction observed" /></label>
       <div class="actions"><button type="button" class="btn" data-act="closemodal">Cancel</button><button class="btn primary">Mark as given</button></div>
+    </form>`);
+}
+
+function moveModal(pid, fromDate, keysCsv) {
+  const p = getP(pid), T = today();
+  const base = fromDate || T;
+  const keys = keysCsv ? keysCsv.split(',').filter(Boolean) : [];
+  const items = keys.map(k => { const v = SCHEDULE.find(x => x.key === k); return v ? { v, ...doseInfo(p, v, T) } : null; }).filter(Boolean);
+  const nextW = nextWorkingDay(addDays(base, 1));
+  const nextMon = nextWeekday(base, 1);
+  const plus2 = nextWorkingDay(addDays(base, 2));
+  const plus7 = nextWorkingDay(addDays(base, 7));
+  const hasMoved = items.some(i => i.res);
+  modal(`📅 Move appointment — ${esc(p.name)}`, `
+    <div class="call-info">
+      <b>${esc(p.name)}</b> <span class="muted">(${p.id} · ${esc(p.parent)})</span>
+      <div class="chips">${vaxChips(items)}</div>
+    </div>
+    <form data-form="move" class="form">
+      <input type="hidden" name="pid" value="${p.id}" />
+      <input type="hidden" name="keys" value="${esc(keys.join(','))}" />
+      <div>
+        <small style="margin-bottom:6px">Quick pick (auto-skips Sundays &amp; holidays)</small>
+        <div class="quick-dates">
+          <button type="button" class="btn xs" data-act="pickdate" data-date="${nextW}">Next working day (${fmtDay(nextW)})</button>
+          <button type="button" class="btn xs" data-act="pickdate" data-date="${nextMon}">Monday (${fmtDay(nextMon)})</button>
+          <button type="button" class="btn xs" data-act="pickdate" data-date="${plus2}">+2 days (${fmtDay(plus2)})</button>
+          <button type="button" class="btn xs" data-act="pickdate" data-date="${plus7}">+1 week (${fmtDay(plus7)})</button>
+        </div>
+      </div>
+      <label>New appointment date<input type="date" id="movedate" name="toDate" value="${nextW}" required /></label>
+      <div id="movewarn"></div>
+      <label>Note (optional)<input name="note" placeholder="e.g. Parent requested Monday" /></label>
+      <div class="actions">
+        ${hasMoved ? `<button type="button" class="btn danger" style="margin-right:auto" data-act="resetmove" data-id="${p.id}" data-keys="${esc(keys.join(','))}">Reset to original date</button>` : ''}
+        <button type="button" class="btn" data-act="closemodal">Cancel</button>
+        <button class="btn primary">Save new date</button>
+      </div>
+    </form>`);
+}
+
+function holidayModal(dateStr) {
+  const T = today();
+  const count = dayPatients(dateStr, T).length;
+  // Temporarily preview next working day if this date becomes a holiday
+  let preview = addDays(dateStr, 1);
+  for (let i = 0; i < 60 && (isClosed(preview) || preview === dateStr); i++) preview = addDays(preview, 1);
+  modal(`🏖️ Mark Holiday — ${fmtDay(dateStr)}`, `
+    <div class="alert orange" style="margin-bottom:14px">
+      ${count ? `<b>${count} ${count === 1 ? 'patient' : 'patients'}</b> scheduled on ${fmtDay(dateStr)} will automatically move to <b>${fmtDay(preview)}</b> (next working day, skipping Sundays &amp; holidays).` : `No patients are currently scheduled on ${fmtDay(dateStr)}. Any future vaccines falling on this day will automatically shift to <b>${fmtDay(preview)}</b>.`}
+    </div>
+    <form data-form="holiday" class="form">
+      <input type="hidden" name="date" value="${dateStr}" />
+      <label>Holiday name / reason<input name="reason" placeholder="e.g. Diwali, Clinic Closed, Doctor on leave" value="Clinic Holiday" required /></label>
+      <div class="actions"><button type="button" class="btn" data-act="closemodal">Cancel</button><button class="btn primary">Mark as Holiday</button></div>
     </form>`);
 }
 
@@ -658,7 +849,29 @@ document.addEventListener('click', e => {
     case 'logout': setSession(null); ui.view = null; render(); break;
     case 'open': if (u && u.role !== 'parent') go('patient', { id }); break;
     case 'edit': go('edit', { id }); break;
-    case 'give': giveModal(id, el.dataset.key); break;
+    case 'give': giveModal(id, el.dataset.key, el.dataset.date); break;
+    case 'move': moveModal(id, el.dataset.from, el.dataset.keys); break;
+    case 'pickdate': {
+      const inp = $('#movedate');
+      if (inp) { inp.value = el.dataset.date; inp.dispatchEvent(new Event('change', { bubbles: true })); }
+      break;
+    }
+    case 'resetmove': {
+      const p = getP(id), keys = (el.dataset.keys || '').split(',').filter(Boolean);
+      keys.forEach(k => delete p.reschedules[k]);
+      log(`Reset scheduled date for ${p.name} (${p.id})`);
+      save(); closeModal(); render(); toast('Reset to original schedule date');
+      break;
+    }
+    case 'daygo': go('daily', { date: el.dataset.date }); break;
+    case 'markholiday': holidayModal(el.dataset.date); break;
+    case 'unholiday': {
+      const hd = el.dataset.date, name = db.holidays[hd];
+      delete db.holidays[hd];
+      log(`Removed holiday on ${fmt(hd)} (${name || 'Holiday'})`);
+      save(); render(); toast(`Holiday removed for ${fmtDay(hd)}`);
+      break;
+    }
     case 'logcall': callModal(id); break;
     case 'calltab': ui.params.tab = el.dataset.tab; render(); break;
     case 'closemodal': if (e.target === el || el.classList.contains('x') || el.tagName === 'BUTTON') closeModal(); break;
@@ -696,6 +909,18 @@ document.addEventListener('input', e => {
 });
 document.addEventListener('change', e => {
   if (e.target.id === 'pfilter') { ui.params.f = e.target.value; $('#ptable').innerHTML = patientTable(); }
+  if (e.target.id === 'daypicker' && e.target.value) { go('daily', { date: e.target.value }); }
+  if (e.target.id === 'movedate') {
+    const val = e.target.value, w = $('#movewarn');
+    if (w && val) {
+      if (isClosed(val)) {
+        const nw = nextWorkingDay(val);
+        w.innerHTML = `<div class="alert orange small">⚠️ ${fmtDay(val)} is a ${isSunday(val) ? 'Sunday' : 'Holiday (' + esc(db.holidays[val]) + ')'}. It will automatically move to <b>${fmtDay(nw)}</b>.</div>`;
+      } else {
+        w.innerHTML = '';
+      }
+    }
+  }
   if (e.target.id === 'outcome') {
     const show = ['Confirmed – will visit', 'Rescheduled'].includes(e.target.value);
     $('#nextwrap').style.display = show ? '' : 'none';
@@ -726,7 +951,7 @@ document.addEventListener('submit', e => {
         const p = getP(d.id); Object.assign(p, fields);
         log(`Updated details of ${p.name} (${p.id})`); save(); go('patient', { id: p.id }); toast('Patient updated');
       } else {
-        const p = { id: 'VT-' + db.nextId++, ...fields, doses: {}, calls: [], createdBy: u.name, createdAt: today() };
+        const p = { id: 'VT-' + db.nextId++, ...fields, doses: {}, calls: [], reschedules: {}, createdBy: u.name, createdAt: today() };
         db.patients.push(p); log(`Registered new patient ${p.name} (${p.id})`); save(); go('patient', { id: p.id }); toast(`${p.name} registered as ${p.id}`);
       }
       break;
@@ -735,16 +960,50 @@ document.addEventListener('submit', e => {
       const keys = fd.getAll('keys');
       if (!keys.length) return toast('Select at least one vaccine', 'err');
       const p = getP(d.pid);
-      keys.forEach(k => { p.doses[k] = { date: d.date, by: u.name, batch: d.batch.trim(), notes: d.notes.trim() }; });
+      keys.forEach(k => {
+        p.doses[k] = { date: d.date, by: u.name, batch: d.batch.trim(), notes: d.notes.trim() };
+        if (p.reschedules) delete p.reschedules[k];
+      });
       log(`Gave ${keys.map(k => SCHEDULE.find(v => v.key === k).name).join(', ')} to ${p.name} (${p.id})`);
       save(); closeModal(); render(); toast(`${keys.length} dose(s) recorded for ${p.name}`);
+      break;
+    }
+    case 'move': {
+      const p = getP(d.pid);
+      const keys = (d.keys || '').split(',').filter(Boolean);
+      if (!keys.length || !d.toDate) return toast('Pick a valid date', 'err');
+      const target = nextWorkingDay(d.toDate);
+      if (!p.reschedules) p.reschedules = {};
+      keys.forEach(k => { p.reschedules[k] = { date: target, by: u.name, note: (d.note || '').trim() }; });
+      const shiftedNote = target !== d.toDate ? ` (shifted past closed day to ${fmtDay(target)})` : '';
+      log(`Moved ${p.name} (${p.id}) to ${fmt(target)}${d.note ? ' — ' + d.note.trim() : ''}`);
+      save(); closeModal(); render(); toast(`Moved ${p.name} to ${fmtDay(target)}${shiftedNote}`);
+      break;
+    }
+    case 'holiday': {
+      const hd = d.date, reason = (d.reason || '').trim() || 'Clinic Holiday';
+      if (!hd) return toast('Select a date', 'err');
+      if (isSunday(hd)) return toast('Sundays are already closed automatically', 'warn');
+      if (!db.holidays) db.holidays = {};
+      const movedCount = dayPatients(hd).length;
+      db.holidays[hd] = reason;
+      const nextOpen = nextWorkingDay(hd);
+      log(`Marked ${fmt(hd)} as holiday (${reason}) — ${movedCount} patient(s) shifted to ${fmt(nextOpen)}`);
+      save(); closeModal(); render();
+      toast(`Holiday marked for ${fmtDay(hd)}${movedCount ? ` · ${movedCount} patient(s) moved to ${fmtDay(nextOpen)}` : ''}`);
       break;
     }
     case 'call': {
       const p = getP(d.pid);
       const withDate = ['Confirmed – will visit', 'Rescheduled'].includes(d.outcome);
-      p.calls.push({ date: today(), by: u.name, outcome: d.outcome, nextDate: withDate ? d.nextDate : '', note: d.note.trim() });
-      log(`Called parent of ${p.name} (${p.id}): ${d.outcome}`);
+      const nd = withDate && d.nextDate ? nextWorkingDay(d.nextDate) : '';
+      p.calls.push({ date: today(), by: u.name, outcome: d.outcome, nextDate: nd, note: d.note.trim() });
+      if (d.outcome === 'Rescheduled' && nd) {
+        const s = summary(p);
+        if (!p.reschedules) p.reschedules = {};
+        [...s.overdue, ...s.due].forEach(i => { p.reschedules[i.v.key] = { date: nd, by: u.name, note: d.note.trim() || 'Rescheduled by call' }; });
+      }
+      log(`Called parent of ${p.name} (${p.id}): ${d.outcome}${nd ? ' (' + fmt(nd) + ')' : ''}`);
       save(); closeModal(); render(); toast('Call logged');
       break;
     }
