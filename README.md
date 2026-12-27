@@ -1,6 +1,6 @@
 # 💉 VaxTrack India — Immunization Dashboard
 
-A multi-role vaccination tracker built on **India's National Immunization Schedule (UIP, MoHFW)**.
+A multi-role vaccination tracker built on the **IAP-recommended immunization schedule** used by Indian paediatric clinics (as per the clinic's Immunization Record card, with Gujarati vaccine names).
 
 **Live demo:** https://shrutsanghvi.github.io/vaccine-tracker/
 
@@ -14,8 +14,9 @@ A multi-role vaccination tracker built on **India's National Immunization Schedu
 | 👨‍👩‍👧 Parent | `VT-1001` | `9876543210` | Parent / Patient tab → view & print the child's vaccination card |
 
 ## Features
-- Full UIP schedule auto-generated from the child's date of birth (BCG, OPV, Hep B, Pentavalent, Rotavirus, fIPV, PCV, MR, JE, Vitamin A, DPT boosters, Td).
-- Live status per dose: **Given / Due today / Overdue / Due soon / Scheduled / Age limit passed** — recalculated every day.
+- Full schedule auto-generated from the child's date of birth: Vitamin K, BCG, OPV, Hep B, DPT+HepB+Hib, IPV, Rotavirus, PCV, Flu, Typhoid (TCV), MMR, Meningococcal (MCV), Hep A, JE, Varicella, DTP boosters, Tdap, HPV and annual flu.
+- Printable expert-review PDF: [docs/India-Vaccine-Schedule.pdf](docs/India-Vaccine-Schedule.pdf)
+- Live status per dose: **Given / Due today / Overdue / Due soon / Scheduled / Age limit passed / Not required** — recalculated every day.
 - Staff call list automatically updates when a doctor marks a dose as given or a call is rescheduled.
 - 36 dummy patients generated relative to today's date so there is always realistic due/overdue data.
 

@@ -50,7 +50,7 @@ const ui = { view: null, params: {}, loginTab: 'staff' };
 function save() { localStorage.setItem(DB_KEY, JSON.stringify(db)); }
 function load() {
   try { db = JSON.parse(localStorage.getItem(DB_KEY)); } catch (e) { db = null; }
-  if (!db || db.version !== 1) { db = seed(); save(); }
+  if (!db || db.version !== 2) { db = seed(); save(); }
   try { session = JSON.parse(localStorage.getItem(SESSION_KEY)); } catch (e) { session = null; }
 }
 function setSession(s) { session = s; s ? localStorage.setItem(SESSION_KEY, JSON.stringify(s)) : localStorage.removeItem(SESSION_KEY); }
@@ -74,6 +74,7 @@ function doseInfo(p, v, T = today()) {
   const due = shift(p.dob, v.at);
   const g = p.doses[v.key];
   if (g) return { due, status: 'given', given: g };
+  if (v.skipIf.some(k => p.doses[k])) return { due, status: 'na' };
   if (v.maxDays != null && diffDays(T, p.dob) > v.maxDays) return { due, status: 'missed' };
   const dd = diffDays(due, T);
   if (dd > 7) return { due, status: 'scheduled', dd };
@@ -88,13 +89,13 @@ function summary(p, T = today()) {
   const soon = items.filter(i => i.status === 'soon');
   const pendingAll = items.filter(i => ['due', 'overdue', 'soon', 'scheduled'].includes(i.status)).sort((a, b) => a.due < b.due ? -1 : 1);
   const given = items.filter(i => i.status === 'given').length;
-  const eligible = items.filter(i => i.due <= T).length;
+  const eligible = items.filter(i => i.due <= T && i.status !== 'na').length;
   const state = overdue.length ? 'overdue' : due.length ? 'due' : soon.length ? 'soon' : 'ok';
-  return { items, due, overdue, soon, next: pendingAll[0], given, eligible, total: items.length, state };
+  return { items, due, overdue, soon, next: pendingAll[0], given, eligible, total: items.filter(i => i.status !== 'na').length, state };
 }
 const STATUS = {
   given: ['Given', 'green'], due: ['Due today', 'orange'], overdue: ['Overdue', 'red'],
-  soon: ['Due soon', 'blue'], scheduled: ['Scheduled', 'grey'], missed: ['Age limit passed', 'dark'],
+  soon: ['Due soon', 'blue'], scheduled: ['Scheduled', 'grey'], missed: ['Age limit passed', 'dark'], na: ['Not required', 'dark'],
   ok: ['Up to date', 'green'],
 };
 function pill(status, extra) {
@@ -141,7 +142,7 @@ function seed() {
   const surnames = ['Sharma', 'Patel', 'Reddy', 'Iyer', 'Singh', 'Gupta', 'Nair', 'Khan', 'Das', 'Joshi', 'Mehta', 'Rao', 'Verma', 'Kulkarni', 'Banerjee', 'Pillai', 'Chauhan', 'Shah', 'Yadav', 'Menon'];
   const parents = ['Sunita', 'Rajesh', 'Pooja', 'Amit', 'Neha', 'Suresh', 'Kavita', 'Vikram', 'Anjali', 'Manoj', 'Rekha', 'Sanjay', 'Deepa', 'Rahul', 'Lakshmi', 'Farhan', 'Priyanka', 'Arvind'];
   const areas = ['Andheri East, Mumbai', 'Koramangala, Bengaluru', 'Kothrud, Pune', 'Salt Lake, Kolkata', 'T. Nagar, Chennai', 'Gachibowli, Hyderabad', 'Vaishali Nagar, Jaipur', 'Navrangpura, Ahmedabad', 'Dwarka, New Delhi', 'Gomti Nagar, Lucknow'];
-  const exact = [{ d: 0 }, { w: 6 }, { w: 10 }, { w: 14 }, { m: 9 }, { m: 16 }, { y: 5 }, { w: 6 }, { w: 14 }, { m: 9 }, { y: 10 }];
+  const exact = [{ d: 0 }, { w: 6 }, { w: 10 }, { w: 14 }, { m: 9 }, { m: 15 }, { y: 4 }, { w: 6 }, { m: 6 }, { m: 12 }, { y: 10 }, { m: 18 }];
   const patients = [];
   kids.forEach(([first, gender], i) => {
     let dob;
@@ -166,6 +167,7 @@ function seed() {
       if (defaulter && since <= lag) return;
       if (!defaulter && since <= 3 && r() < 0.5) return;
       if (v.maxDays != null && diffDays(due, dob) > v.maxDays) return;
+      if (v.skipIf.some(k => p.doses[k])) return;
       p.doses[v.key] = { date: addDays(due, ri(0, Math.min(4, since - 1))), by: pick(doctors), batch: batch(), notes: '' };
     });
     if (i === 3 || i === 9) { // already vaccinated today
@@ -188,7 +190,7 @@ function seed() {
     { ts: now - 3600e3 * 20, user: 'Ramesh Kumar', role: 'staff', text: 'Logged reminder calls for overdue patients' },
     { ts: now - 3600e3 * 26, user: 'Anil Mehta', role: 'admin', text: 'Demo database created' },
   ];
-  return { version: 1, users, patients, activity, nextId: 1001 + kids.length, seededOn: T };
+  return { version: 2, users, patients, activity, nextId: 1001 + kids.length, seededOn: T };
 }
 
 /* ---------- Navigation ---------- */
@@ -219,7 +221,7 @@ function render() {
   $('#root').innerHTML = `
   <div class="app">
     <aside class="sidebar">
-      <div class="brand"><span class="logo">💉</span><div><b>VaxTrack</b><small>India · UIP Schedule</small></div></div>
+      <div class="brand"><span class="logo">💉</span><div><b>VaxTrack</b><small>India · IAP Schedule</small></div></div>
       <div class="me"><div class="avatar ${u.role}">${esc(initials(u.name))}</div><div><b>${esc(u.name)}</b><small>${ROLE_LABEL[u.role]}</small></div></div>
       <nav>${NAV[u.role].map(([k, l, i]) => `<button class="nav ${ui.view === k ? 'active' : ''}" data-act="nav" data-view="${k}"><span>${i}</span>${l}${k === 'calls' ? `<em>${callList().filter(x => !x.calledToday).length}</em>` : ''}</button>`).join('')}</nav>
       <button class="nav logout" data-act="logout"><span>🚪</span>Log out</button>
@@ -239,7 +241,7 @@ function loginView() {
     <div class="login-hero">
       <div class="brand big"><span class="logo">💉</span><div><b>VaxTrack India</b><small>${CLINIC}</small></div></div>
       <h2>Every child protected,<br/>every dose on time.</h2>
-      <p>Immunization tracking built on India's National Immunization Schedule (UIP) — for doctors, front-desk staff, administrators and parents.</p>
+      <p>Immunization tracking built on the IAP-recommended immunization schedule used in Indian paediatric clinics — for doctors, front-desk staff, administrators and parents.</p>
       <ul class="features">
         <li>🩺 <b>Doctors</b> register children & record doses given</li>
         <li>📞 <b>Staff</b> get a daily call list of due & overdue children</li>
@@ -333,7 +335,7 @@ const VIEWS = {
     const totalGiven = all.reduce((n, x) => n + x.s.given, 0);
     const eligible = all.reduce((n, x) => n + x.s.eligible, 0);
     const cov = eligible ? Math.round(totalGiven / eligible * 100) : 0;
-    const keyV = ['bcg', 'penta1', 'penta3', 'rota3', 'pcv2', 'mr1', 'mr2', 'dptb1', 'dptb2', 'td10'];
+    const keyV = ['bcg', 'dhh1', 'dhh3', 'rota3', 'pcv3', 'mmr1', 'tcv1', 'hepa1', 'var1', 'dtpb1', 'mmr3', 'tdap'];
     const bars = keyV.map(k => {
       const v = SCHEDULE.find(x => x.key === k);
       const el = db.patients.filter(p => shift(p.dob, v.at) <= T);
@@ -473,10 +475,10 @@ const VIEWS = {
   schedule(u) {
     const groups = {};
     SCHEDULE.forEach(v => (groups[v.age] = groups[v.age] || []).push(v));
-    return ['National Immunization Schedule (India)', `
-      <div class="note">Based on the Universal Immunization Programme (UIP), Ministry of Health & Family Welfare, Govt. of India. JE vaccine is given only in endemic districts. Always follow your doctor's advice.</div>
-      <div class="card flush"><table class="table"><thead><tr><th>Age</th><th>Vaccine</th><th>Protects against</th><th>Route · Site</th></tr></thead><tbody>
-      ${Object.entries(groups).map(([age, vs]) => vs.map((v, i) => `<tr>${i === 0 ? `<td rowspan="${vs.length}" class="age-cell">${esc(age)}</td>` : ''}<td><b>${esc(v.name)}</b></td><td>${esc(v.protects)}</td><td class="muted">${esc(v.route)}</td></tr>`).join('')).join('')}
+    return ['Immunization Schedule', `
+      <div class="note">As per the clinic's Immunization Record card (IAP-recommended schedule, India). Due dates are calculated from the date of birth using the start of each age group. MCV (single dose) after 2 years is only needed if MCV-1/MCV-2 were not given. Always follow your doctor's advice.</div>
+      <div class="card flush"><table class="table"><thead><tr><th>Age</th><th>Vaccine</th><th>રસી</th><th>Protects against</th><th>Dose</th><th>Route · Site</th></tr></thead><tbody>
+      ${Object.entries(groups).map(([age, vs]) => vs.map((v, i) => `<tr>${i === 0 ? `<td rowspan="${vs.length}" class="age-cell">${esc(age)}</td>` : ''}<td><b>${esc(v.name)}</b></td><td class="gu">${esc(v.gu)}</td><td>${esc(v.protects)}</td><td>${esc(v.dose)}</td><td class="muted">${esc(v.route)}</td></tr>`).join('')).join('')}
       </tbody></table></div>`];
   },
 
@@ -528,7 +530,7 @@ function patientForm(p) {
         <button class="btn primary">${p ? 'Save changes' : 'Register patient'}</button>
       </div>
     </form>
-    ${p ? '' : '<p class="muted small">After registration, the full UIP schedule is generated automatically from the date of birth. Doses already given elsewhere can be marked on the patient page.</p>'}
+    ${p ? '' : '<p class="muted small">After registration, the full immunization schedule is generated automatically from the date of birth. Doses already given elsewhere can be marked on the patient page.</p>'}
   </div>`;
 }
 
@@ -571,7 +573,7 @@ function patientDetail(p, u) {
     <table class="table sched"><thead><tr><th>Age</th><th>Vaccine</th><th>Due date</th><th>Status</th><th>Given on / by</th>${can.give(u) ? '<th></th>' : ''}</tr></thead><tbody>
     ${Object.entries(groups).map(([age, items]) => items.map((i, k) => `<tr class="st-${i.status}">
       ${k === 0 ? `<td rowspan="${items.length}" class="age-cell">${esc(age)}</td>` : ''}
-      <td><b>${esc(i.v.name)}</b><small>${esc(i.v.protects)}</small></td>
+      <td><b>${esc(i.v.name)}</b><small><span class="gu">${esc(i.v.gu)}</span> · ${esc(i.v.protects)}</small></td>
       <td>${fmt(i.due)}</td>
       <td>${pill(i.status, i.status === 'overdue' ? `${-i.dd}d` : i.status === 'soon' ? `in ${i.dd}d` : '')}</td>
       <td>${i.given ? `${fmt(i.given.date)}<small>${esc(i.given.by)}${i.given.batch ? ' · ' + esc(i.given.batch) : ''}</small>` : '<span class="muted">—</span>'}</td>

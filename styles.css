@@ -11,6 +11,8 @@ body { font-family: 'Inter', system-ui, -apple-system, Segoe UI, Roboto, sans-se
 button, input, select, textarea { font: inherit; color: inherit; }
 a { color: var(--pri-d); text-decoration: none; }
 small { display: block; color: var(--muted); font-size: 12px; font-weight: 400; }
+.gu { font-family: 'Nirmala UI', 'Noto Sans Gujarati', 'Shruti', sans-serif; }
+td.gu { color: #475569; font-size: 13px; }
 code { background: #f1f5f9; padding: 2px 6px; border-radius: 6px; font-size: 12.5px; }
 .muted { color: var(--muted); font-weight: 400; }
 .small { font-size: 12.5px; }

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<title>National Immunization Schedule (India) — VaxTrack Reference</title>
+<title>Immunization Schedule — VaxTrack Reference</title>
 <style>
   @page { size: A4; margin: 14mm 12mm 16mm; }
   * { box-sizing: border-box; }
@@ -19,7 +19,9 @@
   tr { page-break-inside: avoid; }
   tbody tr:nth-child(even) td:not(.age) { background: #f8fafc; }
   td.age { font-weight: 700; color: #0f766e; background: #f0fdfa; border-right: 2px solid #99f6e4; white-space: nowrap; }
-  td.v { font-weight: 600; white-space: nowrap; }
+  td.v { font-weight: 600; }
+  td.gu { font-family: 'Nirmala UI', 'Shruti', sans-serif; color: #334155; font-size: 10px; }
+  body { font-size: 9.8px; }
   .muted { color: #64748b; }
   .note { background: #f0fdfa; border: 1px solid #99f6e4; border-radius: 6px; padding: 8px 10px; color: #115e59; }
   .warn { background: #fff7ed; border: 1px solid #fed7aa; border-radius: 6px; padding: 8px 10px; color: #9a3412; margin-top: 10px; }
@@ -38,22 +40,22 @@
 <body>
 <header>
   <div>
-    <h1>💉 National Immunization Schedule — India</h1>
-    <div class="sub">Universal Immunization Programme (UIP), Ministry of Health &amp; Family Welfare · Infants &amp; children</div>
+    <h1>💉 Immunization Schedule — India (IAP)</h1>
+    <div class="sub">As per the clinic's Immunization Record card (રસીની નોંધ) · IAP-recommended schedule · Birth to 12 years</div>
   </div>
-  <div class="meta"><b>VaxTrack India</b><br/>Schedule reference for expert review<br/>Version 1.0 · <span id="gen"></span></div>
+  <div class="meta"><b>VaxTrack India</b><br/>Schedule reference for expert review<br/>Version 2.0 · <span id="gen"></span></div>
 </header>
 
 <div class="note"><b>Purpose:</b> This document lists the vaccine schedule implemented in the VaxTrack India tracking application, including the due-date and age-limit rules the software uses. Experts are requested to verify the schedule, doses, routes and age limits, and record comments in the review section at the end.</div>
 
 <h2>1. Vaccination schedule</h2>
 <table>
-  <thead><tr><th style="width:11%">Age</th><th style="width:17%">Vaccine</th><th style="width:22%">Protects against</th><th style="width:8%">Dose</th><th style="width:22%">Route · Site</th><th style="width:9%">Due at</th><th style="width:11%">Give up to*</th></tr></thead>
+  <thead><tr><th style="width:10%">Age</th><th style="width:16%">Vaccine</th><th style="width:17%">રસી (Gujarati)</th><th style="width:18%">Protects against</th><th style="width:8%">Dose</th><th style="width:16%">Route · Site</th><th style="width:8%">Due at</th><th style="width:7%">Give up to*</th></tr></thead>
   <tbody id="rows"></tbody>
 </table>
-<p class="muted">* <b>Give up to</b> = upper age limit configured in the app. After this age an un-given dose is shown as “Age limit passed” and is removed from reminder call lists. “—” = no upper limit configured.<br/>† BCG 0.05 ml until 1 month of age. &nbsp;‡ Dose varies by Rotavirus vaccine product (as per manufacturer).</p>
+<p class="muted">* <b>Give up to</b> = upper age limit configured in the app. After this age an un-given dose is shown as “Age limit passed” and is removed from reminder call lists. “—” = no upper limit configured.<br/>“Due at” = start of the card's age group, with minimum spacing between doses of the same vaccine (FLU-2 four weeks after FLU-1, JE-2 four weeks after JE-1, HPV at 0, 2 and 6 months).</p>
 
-<h2 class="pb">2. How the application calculates status</h2>
+<h2>2. How the application calculates status</h2>
 <div class="grid">
   <div class="box"><b>Due date</b><br/>Date of birth + scheduled age (days / weeks / calendar months / years). Example: DOB 1 Jan → 6-week doses due 12 Feb; 9-month doses due 1 Oct.</div>
   <div class="box"><b>Recalculation</b><br/>Status is recomputed every day against today's date, so lists for doctors and staff update automatically without manual action.</div>
@@ -68,19 +70,21 @@
     <tr><td><span class="pill b">Due soon</span></td><td>Due within the next 7 days</td><td>“Upcoming” list for planning</td></tr>
     <tr><td><span class="pill s">Scheduled</span></td><td>Due more than 7 days in the future</td><td>Shown on vaccination card</td></tr>
     <tr><td><span class="pill d">Age limit passed</span></td><td>Not given and child is older than the “Give up to” limit</td><td>Excluded from reminders</td></tr>
+    <tr><td><span class="pill d">Not required</span></td><td>Alternative dose already given (MCV single dose vs MCV-1/MCV-2)</td><td>Excluded from reminders and progress</td></tr>
   </tbody>
 </table>
 
 <h2>3. Clinical notes</h2>
 <ul>
-  <li><b>Birth doses:</b> BCG up to 1 year; OPV-0 within first 15 days; Hepatitis B birth dose within 24 hours of birth.</li>
-  <li><b>Pentavalent, Rotavirus, PCV primary series:</b> not to be started/given after 1 year of age; PCV booster up to 2 years.</li>
-  <li><b>JE vaccine:</b> only in JE-endemic districts. The app currently lists JE for all children — <i>expert input requested</i>.</li>
-  <li><b>Vitamin A:</b> 1st dose (1 lakh IU) at 9 months with MR-1; 2nd–9th doses (2 lakh IU each) every 6 months from 16 months up to 5 years.</li>
-  <li><b>DPT Booster-1</b> can be given up to 7 years. <b>Td</b> replaces TT at 10 and 16 years.</li>
-  <li>Pregnant-women Td schedule and optional IAP vaccines (e.g. Hepatitis A, Typhoid conjugate, Varicella, Influenza, HPV) are <b>not</b> included in this version.</li>
+  <li><b>Source:</b> transcribed from the clinic's printed Immunization Record card (Gujarati/English). Vaccine names and age groups are exactly as on the card; exact due ages, doses and routes were added for the software and need verification.</li>
+  <li><b>Birth doses:</b> Vitamin K at birth; BCG, OPV and Hep B-0 within 0–15 days.</li>
+  <li><b>Rotavirus:</b> app stops offering after 8 months of age (240 days) — <i>please confirm for the product used</i>.</li>
+  <li><b>Meningococcal (MCV):</b> either MCV-1 (9 months) + MCV-2 (12 months), <b>or</b> a single dose after 2 years. Recording one option marks the other “Not required”.</li>
+  <li><b>Influenza:</b> 2 doses 4 weeks apart at 6–7 months, then FLU-3 to FLU-6 yearly (app uses 18, 30, 42, 54 months) — <i>expert input requested</i>.</li>
+  <li><b>HPV:</b> card lists 3 doses; app uses 0, 2, 6 months from 10 years. IAP permits a 2-dose schedule (0, 6 months) for ages 9–14 — <i>please advise</i>.</li>
+  <li><b>JE:</b> card lists JE-1 and JE-2 at 12–15 months (app: 12 and 13 months) for all children.</li>
 </ul>
-<div class="warn"><b>Disclaimer:</b> Compiled from the MoHFW UIP National Immunization Schedule for software implementation. It is not a substitute for official government guidelines or clinical judgement. Please verify against the latest MoHFW / state notifications.</div>
+<div class="warn"><b>Disclaimer:</b> Compiled from the clinic's Immunization Record card for software implementation. It is not a substitute for official IAP / MoHFW guidelines or clinical judgement. Please verify against the latest recommendations.</div>
 
 <h2>4. Expert review</h2>
 <table class="review">
@@ -93,16 +97,13 @@
 
 <script src="../schedule.js"></script>
 <script>
-  const DOSE = { bcg: '0.1 ml†', opv0: '2 drops', hepb0: '0.5 ml', opv: '2 drops', penta: '0.5 ml', rota: '5 drops‡', fipv: '0.1 ml', pcv: '0.5 ml', mr: '0.5 ml', je: '0.5 ml', vita1: '1 ml', vita: '2 ml', dptb: '0.5 ml', td: '0.5 ml' };
-  const dose = k => DOSE[k] || DOSE[k.replace(/\d+$|b$/, '')] || DOSE[k.replace(/[0-9b]+$/, '')] || '—';
-  const at = a => a.d != null && !a.w && !a.m && !a.y ? 'Birth' : a.w ? a.w + ' wk' : a.m ? a.m + ' mo' : a.y + ' yr';
-  const lim = d => d == null ? '—' : d === 1 ? '24 hours' : d < 30 ? d + ' days' : d % 365 === 0 ? (d / 365) + (d === 365 ? ' year' : ' years') : Math.round(d / 365) + ' years';
+  const at = a => a.d != null && !a.w && !a.m && !a.y ? 'Birth' : a.w ? a.w + ' wk' : a.m ? (a.m % 12 === 0 && a.m >= 24 ? a.m / 12 + ' yr' : a.m >= 120 ? '10 yr ' + (a.m - 120) + ' mo' : a.m + ' mo') : a.y + ' yr';
+  const lim = d => d == null ? '—' : d < 60 ? d + ' days' : d < 365 ? Math.round(d / 30) + ' months' : d === 365 ? '1 year' : Math.round(d / 365) + ' years';
   const groups = {};
   SCHEDULE.forEach(v => (groups[v.age] = groups[v.age] || []).push(v));
-  document.getElementById('rows').innerHTML = Object.entries(groups).map(([age, vs]) => vs.map((v, i) => {
-    const [route, site] = v.route.split(' · ');
-    return `<tr>${i === 0 ? `<td class="age" rowspan="${vs.length}">${age}</td>` : ''}<td class="v">${v.name}</td><td>${v.protects}</td><td>${dose(v.key)}</td><td>${route}${site && !/drops|ml/.test(site) ? ' · ' + site : ''}</td><td>${at(v.at)}</td><td>${lim(v.maxDays)}</td></tr>`;
-  }).join('')).join('');
+  document.getElementById('rows').innerHTML = Object.entries(groups).map(([age, vs]) => vs.map((v, i) =>
+    `<tr>${i === 0 ? `<td class="age" rowspan="${vs.length}">${age}</td>` : ''}<td class="v">${v.name}</td><td class="gu">${v.gu}</td><td>${v.protects}</td><td>${v.dose}</td><td>${v.route}</td><td>${at(v.at)}</td><td>${lim(v.maxDays)}</td></tr>`
+  ).join('')).join('');
   const d = new Date(); document.getElementById('gen').textContent = d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
 </script>
 </body>
