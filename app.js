@@ -70,10 +70,21 @@ function log(text) {
 const getP = id => db.patients.find(p => p.id === id);
 
 /* ---------- Vaccine status engine ---------- */
+/* Age-dependent HPV schedule: 2 doses (0, 6 mo) if started at 9–14 y, 3 doses (0, 1, 6 mo) if started at ≥15 y */
+function customDue(p, v, T) {
+  if (v.key !== 'hpv2' && v.key !== 'hpv3') return null;
+  const g1 = p.doses.hpv1, due1 = shift(p.dob, SCHEDULE.find(x => x.key === 'hpv1').at);
+  const start = g1 ? g1.date : (due1 > T ? due1 : T); // until HPV-1 is given, later doses stay in the future
+  const twoDose = start < shift(p.dob, { y: HPV_TWO_DOSE_BEFORE_YEARS });
+  if (v.key === 'hpv3') return twoDose ? { na: true, due: shift(start, { m: 6 }) } : { due: shift(start, { m: 6 }) };
+  return { due: shift(start, { m: twoDose ? 6 : 1 }) };
+}
 function doseInfo(p, v, T = today()) {
-  const due = shift(p.dob, v.at);
+  const c = customDue(p, v, T);
+  const due = c ? c.due : shift(p.dob, v.at);
   const g = p.doses[v.key];
   if (g) return { due, status: 'given', given: g };
+  if (c && c.na) return { due, status: 'na' };
   if (v.skipIf.some(k => p.doses[k])) return { due, status: 'na' };
   if (v.maxDays != null && diffDays(T, p.dob) > v.maxDays) return { due, status: 'missed' };
   const dd = diffDays(due, T);
@@ -162,7 +173,9 @@ function seed() {
       createdBy: pick(doctors), createdAt: dob,
     };
     SCHEDULE.forEach(v => {
-      const due = shift(dob, v.at), since = diffDays(T, due);
+      const c = customDue(p, v, T);
+      if (c && c.na) return;
+      const due = c ? c.due : shift(dob, v.at), since = diffDays(T, due);
       if (since <= 0) return;
       if (defaulter && since <= lag) return;
       if (!defaulter && since <= 3 && r() < 0.5) return;
@@ -434,7 +447,7 @@ const VIEWS = {
     for (let i = 1; i <= 7; i++) {
       const d = addDays(T, i);
       const rows = [];
-      db.patients.forEach(p => { const items = SCHEDULE.filter(v => !p.doses[v.key] && shift(p.dob, v.at) === d).map(v => ({ v, status: 'soon' })); if (items.length) rows.push({ p, items }); });
+      db.patients.forEach(p => { const items = SCHEDULE.map(v => ({ v, ...doseInfo(p, v, T) })).filter(i => i.due === d && !['given', 'na', 'missed'].includes(i.status)); if (items.length) rows.push({ p, items }); });
       const visits = db.patients.filter(p => { const l = p.calls[p.calls.length - 1]; return l && l.nextDate === d; });
       days.push({ d, rows, visits });
     }
@@ -478,7 +491,7 @@ const VIEWS = {
     return ['Immunization Schedule', `
       <div class="note">As per the clinic's Immunization Record card (IAP-recommended schedule, India). Due dates are calculated from the date of birth using the start of each age group. MCV (single dose) after 2 years is only needed if MCV-1/MCV-2 were not given. Always follow your doctor's advice.</div>
       <div class="card flush"><table class="table"><thead><tr><th>Age</th><th>Vaccine</th><th>રસી</th><th>Protects against</th><th>Dose</th><th>Route · Site</th></tr></thead><tbody>
-      ${Object.entries(groups).map(([age, vs]) => vs.map((v, i) => `<tr>${i === 0 ? `<td rowspan="${vs.length}" class="age-cell">${esc(age)}</td>` : ''}<td><b>${esc(v.name)}</b></td><td class="gu">${esc(v.gu)}</td><td>${esc(v.protects)}</td><td>${esc(v.dose)}</td><td class="muted">${esc(v.route)}</td></tr>`).join('')).join('')}
+      ${Object.entries(groups).map(([age, vs]) => vs.map((v, i) => `<tr>${i === 0 ? `<td rowspan="${vs.length}" class="age-cell">${esc(age)}</td>` : ''}<td><b>${esc(v.name)}</b>${v.dueText ? `<small>${esc(v.dueText)}</small>` : ''}</td><td class="gu">${esc(v.gu)}</td><td>${esc(v.protects)}</td><td>${esc(v.dose)}</td><td class="muted">${esc(v.route)}</td></tr>`).join('')).join('')}
       </tbody></table></div>`];
   },
 

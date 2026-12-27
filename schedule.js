@@ -53,7 +53,7 @@ const SCHEDULE = [
 
   ['tdap',  'Tdap',                       'ત્રિગુણી',                                            '10–12 years',   {y:10},  'Tetanus, Diphtheria, Pertussis',                'Intra-muscular · Deltoid',              '0.5 ml',         null],
   ['hpv1',  'HPV-1',                      'ગર્ભાશયના કેન્સરની રસી',                                '10–12 years',   {m:120}, 'Human papillomavirus (cervical cancer)',        'Intra-muscular · Deltoid',              '0.5 ml',         null],
-  ['hpv2',  'HPV-2',                      'ગર્ભાશયના કેન્સરની રસી',                                '10–12 years',   {m:122}, 'Human papillomavirus (cervical cancer)',        'Intra-muscular · Deltoid',              '0.5 ml',         null],
+  ['hpv2',  'HPV-2',                      'ગર્ભાશયના કેન્સરની રસી',                                '10–12 years',   {m:126}, 'Human papillomavirus (cervical cancer)',        'Intra-muscular · Deltoid',              '0.5 ml',         null],
   ['hpv3',  'HPV-3',                      'ગર્ભાશયના કેન્સરની રસી',                                '10–12 years',   {m:126}, 'Human papillomavirus (cervical cancer)',        'Intra-muscular · Deltoid',              '0.5 ml',         null],
 
   ['flu3',  'FLU Vaccine-3',              'સીઝનલ ફ્લુ ની રસી (દર વર્ષે)',                          'Other · Annual flu', {m:18}, 'Seasonal influenza (yearly)',                'Intra-muscular · Antero-lateral thigh', '0.5 ml',         null],
@@ -61,3 +61,11 @@ const SCHEDULE = [
   ['flu5',  'FLU Vaccine-5',              'સીઝનલ ફ્લુ ની રસી (દર વર્ષે)',                          'Other · Annual flu', {m:42}, 'Seasonal influenza (yearly)',                'Intra-muscular · Deltoid',              '0.5 ml',         null],
   ['flu6',  'FLU Vaccine-6',              'સીઝનલ ફ્લુ ની રસી (દર વર્ષે)',                          'Other · Annual flu', {m:54}, 'Seasonal influenza (yearly)',                'Intra-muscular · Deltoid',              '0.5 ml',         null],
 ].map(([key, name, gu, age, at, protects, route, dose, maxDays, skipIf]) => ({ key, name, gu, age, at, protects, route, dose, maxDays, skipIf: skipIf || [] }));
+
+/* HPV is age-dependent (calculated in app.js → customDue):
+   HPV-1 given at 9–14 years  → 2 doses: 0 and 6 months (HPV-3 not required)
+   HPV-1 given at ≥15 years   → 3 doses: 0, 1 and 6 months */
+const HPV_TWO_DOSE_BEFORE_YEARS = 15;
+Object.assign(SCHEDULE.find(v => v.key === 'hpv1'), { dueText: '10 yr (9–14 y: 2-dose schedule; ≥15 y: 3-dose)' });
+Object.assign(SCHEDULE.find(v => v.key === 'hpv2'), { dueText: '9–14 y: 6 mo after HPV-1 · ≥15 y: 1 mo after HPV-1' });
+Object.assign(SCHEDULE.find(v => v.key === 'hpv3'), { dueText: 'Only if HPV-1 at ≥15 y: 6 mo after HPV-1' });

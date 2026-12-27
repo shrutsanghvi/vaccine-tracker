@@ -32,7 +32,7 @@
   .g { background: #dcfce7; color: #166534; } .o { background: #ffedd5; color: #9a3412; } .r { background: #fee2e2; color: #991b1b; }
   .b { background: #dbeafe; color: #1e40af; } .s { background: #f1f5f9; color: #475569; } .d { background: #e2e8f0; color: #334155; }
   ul { margin: 4px 0; padding-left: 16px; }
-  .review td { height: 22px; }
+  .review td { height: 20px; }
   footer { margin-top: 16px; padding-top: 8px; border-top: 1px solid #e2e8f0; color: #64748b; font-size: 9px; }
   .pb { page-break-before: always; }
 </style>
@@ -50,10 +50,10 @@
 
 <h2>1. Vaccination schedule</h2>
 <table>
-  <thead><tr><th style="width:10%">Age</th><th style="width:16%">Vaccine</th><th style="width:17%">રસી (Gujarati)</th><th style="width:18%">Protects against</th><th style="width:8%">Dose</th><th style="width:16%">Route · Site</th><th style="width:8%">Due at</th><th style="width:7%">Give up to*</th></tr></thead>
+  <thead><tr><th style="width:10%">Age</th><th style="width:14%">Vaccine</th><th style="width:15%">રસી (Gujarati)</th><th style="width:17%">Protects against</th><th style="width:7%">Dose</th><th style="width:15%">Route · Site</th><th style="width:15%">Due at</th><th style="width:7%">Give up to*</th></tr></thead>
   <tbody id="rows"></tbody>
 </table>
-<p class="muted">* <b>Give up to</b> = upper age limit configured in the app. After this age an un-given dose is shown as “Age limit passed” and is removed from reminder call lists. “—” = no upper limit configured.<br/>“Due at” = start of the card's age group, with minimum spacing between doses of the same vaccine (FLU-2 four weeks after FLU-1, JE-2 four weeks after JE-1, HPV at 0, 2 and 6 months).</p>
+<p class="muted">* <b>Give up to</b> = upper age limit configured in the app. After this age an un-given dose is shown as “Age limit passed” and is removed from reminder call lists. “—” = no upper limit configured.<br/>“Due at” = start of the card's age group, with minimum spacing between doses of the same vaccine (FLU-2 four weeks after FLU-1, JE-2 four weeks after JE-1; HPV as per age at first dose — see clinical notes).</p>
 
 <h2>2. How the application calculates status</h2>
 <div class="grid">
@@ -70,7 +70,7 @@
     <tr><td><span class="pill b">Due soon</span></td><td>Due within the next 7 days</td><td>“Upcoming” list for planning</td></tr>
     <tr><td><span class="pill s">Scheduled</span></td><td>Due more than 7 days in the future</td><td>Shown on vaccination card</td></tr>
     <tr><td><span class="pill d">Age limit passed</span></td><td>Not given and child is older than the “Give up to” limit</td><td>Excluded from reminders</td></tr>
-    <tr><td><span class="pill d">Not required</span></td><td>Alternative dose already given (MCV single dose vs MCV-1/MCV-2)</td><td>Excluded from reminders and progress</td></tr>
+    <tr><td><span class="pill d">Not required</span></td><td>Alternative dose already given (MCV single dose vs MCV-1/MCV-2), or HPV-3 when HPV-1 was given at 9–14 years</td><td>Excluded from reminders and progress</td></tr>
   </tbody>
 </table>
 
@@ -81,7 +81,7 @@
   <li><b>Rotavirus:</b> app stops offering after 8 months of age (240 days) — <i>please confirm for the product used</i>.</li>
   <li><b>Meningococcal (MCV):</b> either MCV-1 (9 months) + MCV-2 (12 months), <b>or</b> a single dose after 2 years. Recording one option marks the other “Not required”.</li>
   <li><b>Influenza:</b> 2 doses 4 weeks apart at 6–7 months, then FLU-3 to FLU-6 yearly (app uses 18, 30, 42, 54 months) — <i>expert input requested</i>.</li>
-  <li><b>HPV:</b> card lists 3 doses; app uses 0, 2, 6 months from 10 years. IAP permits a 2-dose schedule (0, 6 months) for ages 9–14 — <i>please advise</i>.</li>
+  <li><b>HPV (age-dependent):</b> HPV-1 at 10 years (card). If HPV-1 is given at <b>9–14 years</b> → <b>2 doses</b>, HPV-2 six months after HPV-1; HPV-3 is marked “Not required”. If HPV-1 is given at <b>15 years or older</b> → <b>3 doses</b> at 0, 1 and 6 months. The app calculates HPV-2/HPV-3 from the actual date HPV-1 was given.</li>
   <li><b>JE:</b> card lists JE-1 and JE-2 at 12–15 months (app: 12 and 13 months) for all children.</li>
 </ul>
 <div class="warn"><b>Disclaimer:</b> Compiled from the clinic's Immunization Record card for software implementation. It is not a substitute for official IAP / MoHFW guidelines or clinical judgement. Please verify against the latest recommendations.</div>
@@ -89,7 +89,7 @@
 <h2>4. Expert review</h2>
 <table class="review">
   <thead><tr><th style="width:5%">#</th><th style="width:25%">Vaccine / section</th><th>Comment / suggested change</th><th style="width:18%">Reviewer</th></tr></thead>
-  <tbody><tr><td>1</td><td></td><td></td><td></td></tr><tr><td>2</td><td></td><td></td><td></td></tr><tr><td>3</td><td></td><td></td><td></td></tr><tr><td>4</td><td></td><td></td><td></td></tr><tr><td>5</td><td></td><td></td><td></td></tr><tr><td>6</td><td></td><td></td><td></td></tr></tbody>
+  <tbody><tr><td>1</td><td></td><td></td><td></td></tr><tr><td>2</td><td></td><td></td><td></td></tr><tr><td>3</td><td></td><td></td><td></td></tr><tr><td>4</td><td></td><td></td><td></td></tr></tbody>
 </table>
 <p>Reviewed by: ____________________________ &nbsp; Designation: ______________________ &nbsp; Date: ______________ &nbsp; Signature: ______________</p>
 
@@ -102,7 +102,7 @@
   const groups = {};
   SCHEDULE.forEach(v => (groups[v.age] = groups[v.age] || []).push(v));
   document.getElementById('rows').innerHTML = Object.entries(groups).map(([age, vs]) => vs.map((v, i) =>
-    `<tr>${i === 0 ? `<td class="age" rowspan="${vs.length}">${age}</td>` : ''}<td class="v">${v.name}</td><td class="gu">${v.gu}</td><td>${v.protects}</td><td>${v.dose}</td><td>${v.route}</td><td>${at(v.at)}</td><td>${lim(v.maxDays)}</td></tr>`
+    `<tr>${i === 0 ? `<td class="age" rowspan="${vs.length}">${age}</td>` : ''}<td class="v">${v.name}</td><td class="gu">${v.gu}</td><td>${v.protects}</td><td>${v.dose}</td><td>${v.route}</td><td>${v.dueText && v.key !== 'hpv1' ? v.dueText : at(v.at)}</td><td>${lim(v.maxDays)}</td></tr>`
   ).join('')).join('');
   const d = new Date(); document.getElementById('gen').textContent = d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
 </script>
