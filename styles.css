@@ -220,6 +220,19 @@ input:focus, select:focus, textarea:focus { border-color: var(--pri); box-shadow
 .row-btns { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .shift-meta { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
 .quick-dates { display: flex; gap: 6px; flex-wrap: wrap; }
+.xs-pill { font-size: 10px; padding: 1px 6px; vertical-align: middle; }
+.age-helper { display: grid; gap: 6px; }
+.age-inputs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.vax-preview { background: #f8fafc; border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: grid; gap: 10px; }
+.vp-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.vp-btns { display: flex; gap: 6px; flex-wrap: wrap; }
+.vp-by label { font-size: 12px; }
+.vp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 6px; max-height: 210px; overflow-y: auto; padding-right: 2px; }
+.vp-item { display: flex; align-items: center; gap: 8px; background: #fff; border: 1px solid var(--line); padding: 7px 10px; border-radius: 9px; cursor: pointer; font-weight: 400; font-size: 12.5px; }
+.vp-item:has(input:checked) { border-color: var(--pri); background: #f0fdfa; }
+.vp-item input { width: 16px; height: 16px; accent-color: var(--pri); flex-shrink: 0; }
+.vp-item span { min-width: 0; }
+.vp-next { border-top: 1px dashed var(--line); padding-top: 8px; }
 
 /* Modal */
 .overlay { position: fixed; inset: 0; background: rgba(15,23,42,.45); display: grid; place-items: center; z-index: 50; padding: 16px; animation: fade .15s; }

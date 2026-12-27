@@ -243,15 +243,16 @@ function dayPatients(d, T = today()) {
 /* ---------- Navigation ---------- */
 const NAV = {
   admin: [['overview', 'Overview', '📊'], ['daily', 'Daily Schedule', '📆'], ['patients', 'Patients', '👶'], ['add', 'Add Patient', '➕'], ['calls', 'Call List', '📞'], ['upcoming', 'Upcoming', '🗓️'], ['users', 'Users & Logins', '👥'], ['schedule', 'Vaccine Schedule', '📅'], ['activity', 'Activity Log', '📝']],
-  doctor: [['dashboard', 'Dashboard', '🩺'], ['daily', 'Daily Schedule', '📆'], ['patients', 'Patients', '👶'], ['add', 'Add Patient', '➕'], ['upcoming', 'Upcoming', '🗓️'], ['schedule', 'Vaccine Schedule', '📅']],
+  doctor: [['dashboard', 'Dashboard', '🩺'], ['daily', 'Daily Schedule', '📆'], ['calls', 'Call List', '📞'], ['patients', 'Patients', '👶'], ['add', 'Add Patient', '➕'], ['upcoming', 'Upcoming', '🗓️'], ['users', 'Users & Logins', '👥'], ['schedule', 'Vaccine Schedule', '📅'], ['activity', 'Activity Log', '📝']],
   staff: [['daily', 'Daily Schedule', '📆'], ['calls', "Today's Calls", '📞'], ['upcoming', 'Upcoming', '🗓️'], ['patients', 'Patients', '👶'], ['add', 'Add Patient', '➕'], ['schedule', 'Vaccine Schedule', '📅']],
   parent: [['mycard', 'My Vaccines', '💉'], ['schedule', 'Vaccine Schedule', '📅']],
 };
-const ROLE_LABEL = { admin: 'Administrator', doctor: 'Doctor', staff: 'Front-desk Staff', parent: 'Parent / Guardian' };
+const ROLE_LABEL = { admin: 'Administrator', doctor: 'Doctor (Manager)', staff: 'Front-desk Staff', parent: 'Parent / Guardian' };
 const can = {
   give: u => u.role === 'doctor' || u.role === 'admin',
   edit: u => u.role !== 'parent',
-  del: u => u.role === 'admin',
+  del: u => u.role === 'admin' || u.role === 'doctor',
+  manage: u => u.role === 'admin' || u.role === 'doctor',
   call: u => u.role === 'staff' || u.role === 'admin' || u.role === 'doctor',
 };
 
@@ -501,8 +502,8 @@ const VIEWS = {
         </div>
         <div class="day-actions">
           ${sun ? '<span class="pill dark">Sunday · Weekly Off</span>' :
-            hol ? `<span class="pill red">🏖️ Holiday: ${esc(db.holidays[d])}</span> <button class="btn sm" data-act="unholiday" data-date="${d}">Remove holiday</button>` :
-            `<button class="btn sm danger" data-act="markholiday" data-date="${d}">🏖️ Mark as Holiday</button>`}
+            hol ? `<span class="pill red">🏖️ Holiday: ${esc(db.holidays[d])}</span> ${can.manage(u) ? `<button class="btn sm" data-act="moveholiday" data-date="${d}">Move holiday</button> <button class="btn sm" data-act="unholiday" data-date="${d}">Remove</button>` : ''}` :
+            can.manage(u) ? `<button class="btn sm danger" data-act="markholiday" data-date="${d}">🏖️ Mark as Holiday</button>` : ''}
         </div>
       </div>
 
@@ -556,16 +557,17 @@ const VIEWS = {
 
         <div class="card">
           <div class="card-h"><h3>Holidays</h3><span class="muted">Sundays closed automatically</span></div>
+          ${can.manage(u) ? `
           <form data-form="holiday" class="form" style="margin-bottom:14px">
             <label>Date<input type="date" name="date" required min="${T}" value="${closed ? nextWorkingDay(d) : d}" /></label>
             <label>Reason / Holiday name<input name="reason" placeholder="e.g. Diwali, Clinic Closed, Leave" /></label>
             <button class="btn primary block">🏖️ Mark as Holiday</button>
-          </form>
+          </form>` : '<p class="muted small" style="margin-bottom:10px">Holidays are managed by Doctor / Admin.</p>'}
           ${holidays.length ? `<div class="list">${holidays.map(([hd, reason]) => `
             <div class="act" style="align-items:center">
               <div class="grow"><b>${fmtDay(hd)}, ${parse(hd).getFullYear()}</b><small>${esc(reason)} · shifted to ${fmtDay(nextWorkingDay(hd))}</small></div>
               <button class="btn xs" data-act="daygo" data-date="${hd}">View</button>
-              <button class="btn xs danger" data-act="unholiday" data-date="${hd}">Remove</button>
+              ${can.manage(u) ? `<button class="btn xs" data-act="moveholiday" data-date="${hd}">Move</button> <button class="btn xs danger" data-act="unholiday" data-date="${hd}">Remove</button>` : ''}
             </div>`).join('')}</div>` : '<p class="muted small">No holidays marked yet. Sundays are automatically skipped.</p>'}
         </div>
       </div>`];
@@ -668,19 +670,62 @@ function patientForm(p) {
     <form data-form="patient" class="form two">
       <input type="hidden" name="id" value="${p ? p.id : ''}" />
       <label>Child's full name *<input name="name" required value="${esc(v.name)}" placeholder="e.g. Aarav Sharma" /></label>
-      <label>Date of birth *<input name="dob" type="date" required max="${today()}" value="${esc(v.dob)}" /></label>
       <label>Gender *<select name="gender" required><option value="">Select…</option><option value="M" ${v.gender === 'M' ? 'selected' : ''}>Male</option><option value="F" ${v.gender === 'F' ? 'selected' : ''}>Female</option></select></label>
+      <label>Date of birth *<input id="pfdob" name="dob" type="date" required max="${today()}" value="${esc(v.dob)}" /></label>
+      ${p ? '<div></div>' : `
+      <div class="age-helper">
+        <label>Or enter age (auto-fills DOB)</label>
+        <div class="age-inputs">
+          <input type="number" id="age_y" min="0" max="18" placeholder="Years" />
+          <input type="number" id="age_m" min="0" max="216" placeholder="Months" />
+          <input type="number" id="age_w" min="0" max="52" placeholder="Weeks" />
+        </div>
+      </div>`}
       <label>Parent / Guardian name *<input name="parent" required value="${esc(v.parent)}" placeholder="e.g. Sunita Sharma" /></label>
       <label>Mobile number *<input name="phone" required pattern="[6-9][0-9]{9}" maxlength="10" inputmode="numeric" value="${esc(v.phone)}" placeholder="10-digit Indian mobile" title="10-digit mobile number starting with 6-9" /></label>
-      <label>Address / Area<input name="address" value="${esc(v.address)}" placeholder="e.g. Kothrud, Pune" /></label>
-      <label class="full">Notes (allergies, medical history)<textarea name="notes" rows="3" placeholder="Optional">${esc(v.notes)}</textarea></label>
+      <label class="full">Address / Area<input name="address" value="${esc(v.address)}" placeholder="e.g. Kothrud, Pune" /></label>
+      <label class="full">Notes (allergies, medical history)<textarea name="notes" rows="2" placeholder="Optional">${esc(v.notes)}</textarea></label>
+      ${p ? '' : '<div id="new-vax-preview" class="full"></div>'}
       <div class="full actions">
         <button type="button" class="btn" data-act="${p ? 'open' : 'nav'}" data-id="${p ? p.id : ''}" data-view="patients">Cancel</button>
         <button class="btn primary">${p ? 'Save changes' : 'Register patient'}</button>
       </div>
     </form>
-    ${p ? '' : '<p class="muted small">After registration, the full immunization schedule is generated automatically from the date of birth. Doses already given elsewhere can be marked on the patient page.</p>'}
   </div>`;
+}
+
+function renderNewVaxPreview(dob) {
+  const box = $('#new-vax-preview');
+  if (!box) return;
+  const T = today();
+  if (!dob || dob > T) { box.innerHTML = ''; return; }
+  const tmp = { dob, doses: {}, reschedules: {} };
+  const s = summary(tmp, T);
+  const past = [...s.overdue, ...s.due];
+  const upcoming = s.items.filter(i => ['soon', 'scheduled'].includes(i.status)).slice(0, 5);
+  box.innerHTML = `
+    <div class="vax-preview">
+      <div class="vp-head">
+        <div>
+          <b>💉 Schedule preview for age ${ageStr(dob)}</b>
+          <small>${past.length} vaccine(s) due up to today · ${upcoming.length ? `Next upcoming: ${esc(upcoming[0].v.name)} (${fmt(upcoming[0].due)})` : 'All milestones reached'}</small>
+        </div>
+        ${past.length ? `<div class="vp-btns">
+          <button type="button" class="btn sm primary" data-act="newuptodate" data-mode="all">✅ Mark all ${past.length} Up to Date</button>
+          <button type="button" class="btn sm" data-act="newuptodate" data-mode="none">Clear all</button>
+        </div>` : ''}
+      </div>
+      ${past.length ? `
+        <div class="vp-by">
+          <label>Already given by (for checked vaccines)
+            <input name="prevBy" value="Given elsewhere / Previous clinic" placeholder="e.g. Government hospital, Dr. Mehta, Previous clinic" />
+          </label>
+        </div>
+        <div class="vp-grid">
+          ${past.map(i => `<label class="vp-item"><input type="checkbox" name="prevKeys" value="${i.v.key}" /><span><b>${esc(i.v.name)}</b><small>${esc(i.v.age)} · Due ${fmt(i.due)}</small></span></label>`).join('')}
+        </div>` : '<p class="muted small" style="margin:6px 0 0">Newborn — no past vaccines yet. Birth doses will be scheduled automatically.</p>'}
+      ${upcoming.length ? `<div class="vp-next"><small><b>Upcoming after today:</b> ${upcoming.map(i => `${esc(i.v.name)} (${fmt(i.due)})`).join(' · ')}</small></div>` : ''}
+    </div>`;
 }
 
 function patientDetail(p, u) {
@@ -704,6 +749,7 @@ function patientDetail(p, u) {
     </div>
     <div class="p-actions">
       ${can.give(u) && actionable.length ? `<button class="btn primary" data-act="give" data-id="${p.id}">💉 Vaccinate (${actionable.length})</button>` : ''}
+      ${can.edit(u) && actionable.length ? `<button class="btn" data-act="uptodate" data-id="${p.id}">✅ Mark Up to Date</button>` : ''}
       ${can.call(u) && !parent ? `<button class="btn" data-act="logcall" data-id="${p.id}">📞 Log call</button>` : ''}
       ${can.edit(u) ? `<button class="btn" data-act="edit" data-id="${p.id}">✏️ Edit</button>` : ''}
       ${parent ? `<button class="btn" data-act="print">🖨️ Print card</button>` : ''}
@@ -725,8 +771,8 @@ function patientDetail(p, u) {
       <td><b>${esc(i.v.name)}</b><small><span class="gu">${esc(i.v.gu)}</span> · ${esc(i.v.protects)}</small></td>
       <td>${fmt(i.due)}${i.res ? `<small class="muted">Moved${i.res.note ? ' · ' + esc(i.res.note) : ''}</small>` : i.shiftedFrom ? `<small class="muted">From ${fmtDay(i.shiftedFrom)}</small>` : ''}</td>
       <td>${pill(i.status, i.status === 'overdue' ? `${-i.dd}d` : i.status === 'soon' ? `in ${i.dd}d` : '')}</td>
-      <td>${i.given ? `${fmt(i.given.date)}<small>${esc(i.given.by)}${i.given.batch ? ' · ' + esc(i.given.batch) : ''}</small>` : '<span class="muted">—</span>'}</td>
-      ${can.edit(u) ? `<td class="right">${i.status === 'given' ? (can.give(u) ? `<button class="btn xs ghost" data-act="undo" data-id="${p.id}" data-key="${i.v.key}" title="Undo">Undo</button>` : '') : !['missed', 'na'].includes(i.status) ? `<button class="btn xs" data-act="move" data-id="${p.id}" data-from="${i.due}" data-keys="${i.v.key}">Move</button> ${can.give(u) ? `<button class="btn xs ${['due', 'overdue'].includes(i.status) ? 'primary' : ''}" data-act="give" data-id="${p.id}" data-key="${i.v.key}">Mark given</button>` : ''}` : ''}</td>` : ''}
+      <td>${i.given ? `${fmt(i.given.date)}<small>${esc(i.given.by)}${i.given.external ? ' <span class="pill blue xs-pill">Outside</span>' : ''}${i.given.batch ? ' · ' + esc(i.given.batch) : ''}</small>` : '<span class="muted">—</span>'}</td>
+      ${can.edit(u) ? `<td class="right">${i.status === 'given' ? (can.give(u) ? `<button class="btn xs ghost" data-act="undo" data-id="${p.id}" data-key="${i.v.key}" title="Undo">Undo</button>` : '') : !['missed', 'na'].includes(i.status) ? `<button class="btn xs" data-act="move" data-id="${p.id}" data-from="${i.due}" data-keys="${i.v.key}">Move</button> <button class="btn xs ${['due', 'overdue'].includes(i.status) && can.give(u) ? 'primary' : ''}" data-act="give" data-id="${p.id}" data-key="${i.v.key}">${can.give(u) ? 'Mark given' : 'Given elsewhere'}</button>` : ''}</td>` : ''}
     </tr>`).join('')).join('')}
     </tbody></table>
   </div>
@@ -747,20 +793,69 @@ function toast(msg, type = 'ok') {
 }
 
 function giveModal(pid, key, forDate) {
-  const p = getP(pid), T = today();
+  const p = getP(pid), T = today(), u = me();
   const s = summary(p, T);
   let opts = s.items.filter(i => ['due', 'overdue', 'soon'].includes(i.status) || (forDate && i.due === forDate && !['given', 'na', 'missed'].includes(i.status)));
   if (key && !opts.some(i => i.v.key === key)) opts = [s.items.find(i => i.v.key === key), ...opts];
+  const docs = db.users.filter(x => x.role === 'doctor').map(x => x.name);
+  const clinicOpts = can.give(u) ? [...new Set([u.name, ...docs])].map(n => `<option value="clinic:${esc(n)}">${esc(n)} (This clinic)</option>`).join('') : '';
+  const defExternal = !can.give(u);
   modal(`💉 Record vaccination — ${esc(p.name)}`, `
     <form data-form="give" class="form">
       <input type="hidden" name="pid" value="${p.id}" />
       <div class="checks">${opts.map(i => `<label class="check"><input type="checkbox" name="keys" value="${i.v.key}" ${(key ? i.v.key === key : (forDate ? i.due === forDate : ['due', 'overdue'].includes(i.status))) ? 'checked' : ''} /><span><b>${esc(i.v.name)}</b><small>Due ${fmt(i.due)} · ${esc(i.v.route)}</small></span>${pill(i.status)}</label>`).join('')}</div>
       <div class="two">
+        <label>Given by<select name="givenBy" id="givenby">${clinicOpts}<option value="other" ${defExternal ? 'selected' : ''}>Other doctor / Given elsewhere</option></select></label>
         <label>Date given<input type="date" name="date" value="${T}" max="${T}" min="${p.dob}" required /></label>
-        <label>Batch / Lot no.<input name="batch" placeholder="Optional" /></label>
       </div>
-      <label>Notes<input name="notes" placeholder="e.g. No adverse reaction observed" /></label>
+      <label id="otherbywrap" style="${defExternal ? '' : 'display:none'}">Other doctor / clinic name<input name="otherBy" placeholder="e.g. Government hospital, Dr. Mehta, Outside clinic" /></label>
+      <div class="two">
+        <label>Batch / Lot no.<input name="batch" placeholder="Optional" /></label>
+        <label>Notes<input name="notes" placeholder="e.g. No adverse reaction observed" /></label>
+      </div>
       <div class="actions"><button type="button" class="btn" data-act="closemodal">Cancel</button><button class="btn primary">Mark as given</button></div>
+    </form>`);
+}
+
+function upToDateModal(pid) {
+  const p = getP(pid), T = today(), u = me();
+  const s = summary(p, T);
+  const past = [...s.overdue, ...s.due];
+  if (!past.length) return toast('Patient is already up to date!');
+  modal(`✅ Mark Up to Date — ${esc(p.name)}`, `
+    <div class="note" style="margin-bottom:12px">Select all past vaccines that <b>${esc(p.name)}</b> (${ageStr(p.dob)}) has already received.</div>
+    <form data-form="uptodate" class="form">
+      <input type="hidden" name="pid" value="${p.id}" />
+      <div style="display:flex;gap:8px;justify-content:flex-end">
+        <button type="button" class="btn xs" data-act="utdtoggle" data-mode="all">Select all (${past.length})</button>
+        <button type="button" class="btn xs" data-act="utdtoggle" data-mode="none">Clear all</button>
+      </div>
+      <div class="checks" style="max-height:240px;overflow-y:auto">${past.map(i => `<label class="check"><input type="checkbox" name="keys" value="${i.v.key}" checked /><span><b>${esc(i.v.name)}</b><small>${esc(i.v.age)} · Due ${fmt(i.due)}</small></span>${pill(i.status)}</label>`).join('')}</div>
+      <div class="two">
+        <label>Given by<select name="givenBy" id="utdby">
+          <option value="other" selected>Other doctor / Given elsewhere</option>
+          ${can.give(u) ? `<option value="clinic:${esc(u.name)}">${esc(u.name)} (This clinic)</option>` : ''}
+        </select></label>
+        <label>Record date as<select name="dateMode" id="utddate">
+          <option value="due" selected>Each vaccine's due date</option>
+          <option value="today">Today (${fmt(T)})</option>
+        </select></label>
+      </div>
+      <label id="utdotherwrap">Other doctor / clinic name<input name="otherBy" value="Given elsewhere" placeholder="e.g. Government hospital, Previous clinic" /></label>
+      <div class="actions"><button type="button" class="btn" data-act="closemodal">Cancel</button><button class="btn primary">✅ Mark Up to Date</button></div>
+    </form>`);
+}
+
+function moveHolidayModal(oldDate) {
+  const reason = (db.holidays && db.holidays[oldDate]) || 'Clinic Holiday';
+  const T = today();
+  modal(`🏖️ Move / Edit Holiday — ${fmtDay(oldDate)}`, `
+    <div class="note" style="margin-bottom:14px">Moving this holiday will restore <b>${fmtDay(oldDate)}</b> as a normal working day and shift all patients from the new holiday date to the next working day (skipping Sundays &amp; holidays).</div>
+    <form data-form="moveholiday" class="form">
+      <input type="hidden" name="oldDate" value="${oldDate}" />
+      <label>New holiday date<input type="date" name="newDate" value="${oldDate}" min="${T}" required /></label>
+      <label>Holiday name / reason<input name="reason" value="${esc(reason)}" required /></label>
+      <div class="actions"><button type="button" class="btn" data-act="closemodal">Cancel</button><button class="btn primary">Save holiday</button></div>
     </form>`);
 }
 
@@ -850,6 +945,17 @@ document.addEventListener('click', e => {
     case 'open': if (u && u.role !== 'parent') go('patient', { id }); break;
     case 'edit': go('edit', { id }); break;
     case 'give': giveModal(id, el.dataset.key, el.dataset.date); break;
+    case 'uptodate': upToDateModal(id); break;
+    case 'utdtoggle': {
+      const all = el.dataset.mode === 'all';
+      document.querySelectorAll('#modal-root input[name=keys]').forEach(cb => { cb.checked = all; });
+      break;
+    }
+    case 'newuptodate': {
+      const all = el.dataset.mode === 'all';
+      document.querySelectorAll('#new-vax-preview input[name=prevKeys]').forEach(cb => { cb.checked = all; });
+      break;
+    }
     case 'move': moveModal(id, el.dataset.from, el.dataset.keys); break;
     case 'pickdate': {
       const inp = $('#movedate');
@@ -865,6 +971,7 @@ document.addEventListener('click', e => {
     }
     case 'daygo': go('daily', { date: el.dataset.date }); break;
     case 'markholiday': holidayModal(el.dataset.date); break;
+    case 'moveholiday': moveHolidayModal(el.dataset.date); break;
     case 'unholiday': {
       const hd = el.dataset.date, name = db.holidays[hd];
       delete db.holidays[hd];
@@ -906,9 +1013,24 @@ document.addEventListener('click', e => {
 
 document.addEventListener('input', e => {
   if (e.target.id === 'psearch') { ui.params.q = e.target.value; $('#ptable').innerHTML = patientTable(); }
+  if (['age_y', 'age_m', 'age_w'].includes(e.target.id)) {
+    const y = Number($('#age_y').value) || 0, m = Number($('#age_m').value) || 0, w = Number($('#age_w').value) || 0;
+    if (y || m || w) {
+      const d = parse(today());
+      if (y) d.setFullYear(d.getFullYear() - y);
+      if (m) d.setMonth(d.getMonth() - m);
+      if (w) d.setDate(d.getDate() - w * 7);
+      const dob = toStr(d);
+      $('#pfdob').value = dob;
+      renderNewVaxPreview(dob);
+    }
+  }
 });
 document.addEventListener('change', e => {
   if (e.target.id === 'pfilter') { ui.params.f = e.target.value; $('#ptable').innerHTML = patientTable(); }
+  if (e.target.id === 'pfdob') { renderNewVaxPreview(e.target.value); }
+  if (e.target.id === 'givenby') { $('#otherbywrap').style.display = e.target.value === 'other' ? '' : 'none'; }
+  if (e.target.id === 'utdby') { $('#utdotherwrap').style.display = e.target.value === 'other' ? '' : 'none'; }
   if (e.target.id === 'daypicker' && e.target.value) { go('daily', { date: e.target.value }); }
   if (e.target.id === 'movedate') {
     const val = e.target.value, w = $('#movewarn');
@@ -952,7 +1074,22 @@ document.addEventListener('submit', e => {
         log(`Updated details of ${p.name} (${p.id})`); save(); go('patient', { id: p.id }); toast('Patient updated');
       } else {
         const p = { id: 'VT-' + db.nextId++, ...fields, doses: {}, calls: [], reschedules: {}, createdBy: u.name, createdAt: today() };
-        db.patients.push(p); log(`Registered new patient ${p.name} (${p.id})`); save(); go('patient', { id: p.id }); toast(`${p.name} registered as ${p.id}`);
+        const prevKeys = fd.getAll('prevKeys');
+        if (prevKeys.length) {
+          const prevBy = (d.prevBy || '').trim() || 'Given elsewhere';
+          const T = today();
+          prevKeys.forEach(k => {
+            const v = SCHEDULE.find(x => x.key === k);
+            if (!v) return;
+            const info = doseInfo(p, v, T);
+            const gDate = info.rawDue <= T ? info.rawDue : T;
+            p.doses[k] = { date: gDate, by: prevBy, external: true, batch: '', notes: 'Recorded at registration' };
+          });
+        }
+        db.patients.push(p);
+        log(`Registered new patient ${p.name} (${p.id})${prevKeys.length ? ` with ${prevKeys.length} prior dose(s) marked up to date` : ''}`);
+        save(); go('patient', { id: p.id });
+        toast(`${p.name} registered as ${p.id}${prevKeys.length ? ` (${prevKeys.length} past doses marked given)` : ''}`);
       }
       break;
     }
@@ -960,12 +1097,46 @@ document.addEventListener('submit', e => {
       const keys = fd.getAll('keys');
       if (!keys.length) return toast('Select at least one vaccine', 'err');
       const p = getP(d.pid);
+      const isExt = d.givenBy === 'other';
+      const byName = isExt ? ((d.otherBy || '').trim() || 'Given elsewhere') : (d.givenBy || '').replace(/^clinic:/, '') || u.name;
       keys.forEach(k => {
-        p.doses[k] = { date: d.date, by: u.name, batch: d.batch.trim(), notes: d.notes.trim() };
+        p.doses[k] = { date: d.date, by: byName, external: isExt, batch: (d.batch || '').trim(), notes: (d.notes || '').trim() };
         if (p.reschedules) delete p.reschedules[k];
       });
-      log(`Gave ${keys.map(k => SCHEDULE.find(v => v.key === k).name).join(', ')} to ${p.name} (${p.id})`);
+      log(`Recorded ${keys.map(k => SCHEDULE.find(v => v.key === k).name).join(', ')} for ${p.name} (${p.id}) — ${isExt ? 'given elsewhere: ' + byName : 'by ' + byName}`);
       save(); closeModal(); render(); toast(`${keys.length} dose(s) recorded for ${p.name}`);
+      break;
+    }
+    case 'uptodate': {
+      const keys = fd.getAll('keys');
+      if (!keys.length) return toast('Select at least one vaccine', 'err');
+      const p = getP(d.pid), T = today();
+      const isExt = d.givenBy === 'other';
+      const byName = isExt ? ((d.otherBy || '').trim() || 'Given elsewhere') : (d.givenBy || '').replace(/^clinic:/, '') || u.name;
+      keys.forEach(k => {
+        const v = SCHEDULE.find(x => x.key === k);
+        if (!v) return;
+        const info = doseInfo(p, v, T);
+        const gDate = d.dateMode === 'due' && info.rawDue <= T ? info.rawDue : T;
+        p.doses[k] = { date: gDate, by: byName, external: isExt, batch: '', notes: 'Marked up to date' };
+        if (p.reschedules) delete p.reschedules[k];
+      });
+      log(`Marked ${keys.length} vaccine(s) up to date for ${p.name} (${p.id}) — ${byName}`);
+      save(); closeModal(); render(); toast(`${keys.length} vaccine(s) marked up to date`);
+      break;
+    }
+    case 'moveholiday': {
+      const oldD = d.oldDate, newD = d.newDate, reason = (d.reason || '').trim() || 'Clinic Holiday';
+      if (!newD) return toast('Select a date', 'err');
+      if (isSunday(newD)) return toast('Sundays are already closed automatically', 'warn');
+      if (!db.holidays) db.holidays = {};
+      delete db.holidays[oldD];
+      const movedCount = dayPatients(newD).length;
+      db.holidays[newD] = reason;
+      const nextOpen = nextWorkingDay(newD);
+      log(`Moved holiday "${reason}" from ${fmt(oldD)} to ${fmt(newD)}${movedCount ? ` (${movedCount} patient(s) shifted to ${fmt(nextOpen)})` : ''}`);
+      save(); closeModal(); go('daily', { date: newD });
+      toast(`Holiday moved to ${fmtDay(newD)}`);
       break;
     }
     case 'move': {
