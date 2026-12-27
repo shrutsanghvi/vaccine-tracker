@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>National Immunization Schedule (India) — VaxTrack Reference</title>
+<style>
+  @page { size: A4; margin: 14mm 12mm 16mm; }
+  * { box-sizing: border-box; }
+  body { font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; font-size: 10.5px; line-height: 1.4; margin: 0; }
+  header { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 3px solid #0d9488; padding-bottom: 10px; margin-bottom: 14px; }
+  h1 { font-size: 20px; margin: 0; color: #0f766e; }
+  h2 { font-size: 13.5px; color: #0f766e; margin: 18px 0 8px; border-left: 4px solid #0d9488; padding-left: 8px; }
+  .sub { color: #475569; font-size: 11px; margin-top: 3px; }
+  .meta { text-align: right; color: #475569; font-size: 10px; }
+  .meta b { color: #0f172a; font-size: 12px; }
+  table { width: 100%; border-collapse: collapse; }
+  th { background: #0d9488; color: #fff; text-align: left; padding: 6px 7px; font-size: 9.5px; text-transform: uppercase; letter-spacing: .03em; }
+  td { padding: 5px 7px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+  tr { page-break-inside: avoid; }
+  tbody tr:nth-child(even) td:not(.age) { background: #f8fafc; }
+  td.age { font-weight: 700; color: #0f766e; background: #f0fdfa; border-right: 2px solid #99f6e4; white-space: nowrap; }
+  td.v { font-weight: 600; white-space: nowrap; }
+  .muted { color: #64748b; }
+  .note { background: #f0fdfa; border: 1px solid #99f6e4; border-radius: 6px; padding: 8px 10px; color: #115e59; }
+  .warn { background: #fff7ed; border: 1px solid #fed7aa; border-radius: 6px; padding: 8px 10px; color: #9a3412; margin-top: 10px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .box { border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 10px; }
+  .box b { color: #0f766e; }
+  .pill { display: inline-block; padding: 1px 7px; border-radius: 99px; font-weight: 600; font-size: 9.5px; }
+  .g { background: #dcfce7; color: #166534; } .o { background: #ffedd5; color: #9a3412; } .r { background: #fee2e2; color: #991b1b; }
+  .b { background: #dbeafe; color: #1e40af; } .s { background: #f1f5f9; color: #475569; } .d { background: #e2e8f0; color: #334155; }
+  ul { margin: 4px 0; padding-left: 16px; }
+  .review td { height: 22px; }
+  footer { margin-top: 16px; padding-top: 8px; border-top: 1px solid #e2e8f0; color: #64748b; font-size: 9px; }
+  .pb { page-break-before: always; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>💉 National Immunization Schedule — India</h1>
+    <div class="sub">Universal Immunization Programme (UIP), Ministry of Health &amp; Family Welfare · Infants &amp; children</div>
+  </div>
+  <div class="meta"><b>VaxTrack India</b><br/>Schedule reference for expert review<br/>Version 1.0 · <span id="gen"></span></div>
+</header>
+
+<div class="note"><b>Purpose:</b> This document lists the vaccine schedule implemented in the VaxTrack India tracking application, including the due-date and age-limit rules the software uses. Experts are requested to verify the schedule, doses, routes and age limits, and record comments in the review section at the end.</div>
+
+<h2>1. Vaccination schedule</h2>
+<table>
+  <thead><tr><th style="width:11%">Age</th><th style="width:17%">Vaccine</th><th style="width:22%">Protects against</th><th style="width:8%">Dose</th><th style="width:22%">Route · Site</th><th style="width:9%">Due at</th><th style="width:11%">Give up to*</th></tr></thead>
+  <tbody id="rows"></tbody>
+</table>
+<p class="muted">* <b>Give up to</b> = upper age limit configured in the app. After this age an un-given dose is shown as “Age limit passed” and is removed from reminder call lists. “—” = no upper limit configured.<br/>† BCG 0.05 ml until 1 month of age. &nbsp;‡ Dose varies by Rotavirus vaccine product (as per manufacturer).</p>
+
+<h2 class="pb">2. How the application calculates status</h2>
+<div class="grid">
+  <div class="box"><b>Due date</b><br/>Date of birth + scheduled age (days / weeks / calendar months / years). Example: DOB 1 Jan → 6-week doses due 12 Feb; 9-month doses due 1 Oct.</div>
+  <div class="box"><b>Recalculation</b><br/>Status is recomputed every day against today's date, so lists for doctors and staff update automatically without manual action.</div>
+</div>
+<br/>
+<table>
+  <thead><tr><th style="width:22%">Status</th><th>Rule</th><th style="width:30%">Effect in app</th></tr></thead>
+  <tbody>
+    <tr><td><span class="pill g">Given</span></td><td>Dose recorded by a doctor (date, doctor name, batch/lot no.)</td><td>Counts towards coverage</td></tr>
+    <tr><td><span class="pill o">Due today</span></td><td>Due date = today</td><td>Doctor dashboard + staff call list</td></tr>
+    <tr><td><span class="pill r">Overdue</span></td><td>Due date has passed, dose not given, still within age limit</td><td>Staff call list (sorted by days overdue)</td></tr>
+    <tr><td><span class="pill b">Due soon</span></td><td>Due within the next 7 days</td><td>“Upcoming” list for planning</td></tr>
+    <tr><td><span class="pill s">Scheduled</span></td><td>Due more than 7 days in the future</td><td>Shown on vaccination card</td></tr>
+    <tr><td><span class="pill d">Age limit passed</span></td><td>Not given and child is older than the “Give up to” limit</td><td>Excluded from reminders</td></tr>
+  </tbody>
+</table>
+
+<h2>3. Clinical notes</h2>
+<ul>
+  <li><b>Birth doses:</b> BCG up to 1 year; OPV-0 within first 15 days; Hepatitis B birth dose within 24 hours of birth.</li>
+  <li><b>Pentavalent, Rotavirus, PCV primary series:</b> not to be started/given after 1 year of age; PCV booster up to 2 years.</li>
+  <li><b>JE vaccine:</b> only in JE-endemic districts. The app currently lists JE for all children — <i>expert input requested</i>.</li>
+  <li><b>Vitamin A:</b> 1st dose (1 lakh IU) at 9 months with MR-1; 2nd–9th doses (2 lakh IU each) every 6 months from 16 months up to 5 years.</li>
+  <li><b>DPT Booster-1</b> can be given up to 7 years. <b>Td</b> replaces TT at 10 and 16 years.</li>
+  <li>Pregnant-women Td schedule and optional IAP vaccines (e.g. Hepatitis A, Typhoid conjugate, Varicella, Influenza, HPV) are <b>not</b> included in this version.</li>
+</ul>
+<div class="warn"><b>Disclaimer:</b> Compiled from the MoHFW UIP National Immunization Schedule for software implementation. It is not a substitute for official government guidelines or clinical judgement. Please verify against the latest MoHFW / state notifications.</div>
+
+<h2>4. Expert review</h2>
+<table class="review">
+  <thead><tr><th style="width:5%">#</th><th style="width:25%">Vaccine / section</th><th>Comment / suggested change</th><th style="width:18%">Reviewer</th></tr></thead>
+  <tbody><tr><td>1</td><td></td><td></td><td></td></tr><tr><td>2</td><td></td><td></td><td></td></tr><tr><td>3</td><td></td><td></td><td></td></tr><tr><td>4</td><td></td><td></td><td></td></tr><tr><td>5</td><td></td><td></td><td></td></tr><tr><td>6</td><td></td><td></td><td></td></tr></tbody>
+</table>
+<p>Reviewed by: ____________________________ &nbsp; Designation: ______________________ &nbsp; Date: ______________ &nbsp; Signature: ______________</p>
+
+<footer>VaxTrack India · Live demo: https://shrutsanghvi.github.io/vaccine-tracker/ · Source: https://github.com/shrutsanghvi/vaccine-tracker</footer>
+
+<script src="../schedule.js"></script>
+<script>
+  const DOSE = { bcg: '0.1 ml†', opv0: '2 drops', hepb0: '0.5 ml', opv: '2 drops', penta: '0.5 ml', rota: '5 drops‡', fipv: '0.1 ml', pcv: '0.5 ml', mr: '0.5 ml', je: '0.5 ml', vita1: '1 ml', vita: '2 ml', dptb: '0.5 ml', td: '0.5 ml' };
+  const dose = k => DOSE[k] || DOSE[k.replace(/\d+$|b$/, '')] || DOSE[k.replace(/[0-9b]+$/, '')] || '—';
+  const at = a => a.d != null && !a.w && !a.m && !a.y ? 'Birth' : a.w ? a.w + ' wk' : a.m ? a.m + ' mo' : a.y + ' yr';
+  const lim = d => d == null ? '—' : d === 1 ? '24 hours' : d < 30 ? d + ' days' : d % 365 === 0 ? (d / 365) + (d === 365 ? ' year' : ' years') : Math.round(d / 365) + ' years';
+  const groups = {};
+  SCHEDULE.forEach(v => (groups[v.age] = groups[v.age] || []).push(v));
+  document.getElementById('rows').innerHTML = Object.entries(groups).map(([age, vs]) => vs.map((v, i) => {
+    const [route, site] = v.route.split(' · ');
+    return `<tr>${i === 0 ? `<td class="age" rowspan="${vs.length}">${age}</td>` : ''}<td class="v">${v.name}</td><td>${v.protects}</td><td>${dose(v.key)}</td><td>${route}${site && !/drops|ml/.test(site) ? ' · ' + site : ''}</td><td>${at(v.at)}</td><td>${lim(v.maxDays)}</td></tr>`;
+  }).join('')).join('');
+  const d = new Date(); document.getElementById('gen').textContent = d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+</script>
+</body>
+</html>
