@@ -1,0 +1,757 @@
+'use strict';
+/* =========================================================
+   VaxTrack India — multi-role immunization dashboard
+   Data is stored in the browser (localStorage) for demo use.
+   ========================================================= */
+
+const DB_KEY = 'vt_db_v1';
+const SESSION_KEY = 'vt_session_v1';
+const CLINIC = 'City Child Care Clinic';
+
+/* ---------- Utilities ---------- */
+const $ = (s, r = document) => r.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pad = n => String(n).padStart(2, '0');
+const toStr = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const parse = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const today = () => toStr(new Date());
+const addDays = (s, n) => { const d = parse(s); d.setDate(d.getDate() + n); return toStr(d); };
+const diffDays = (a, b) => Math.round((parse(a) - parse(b)) / 86400000); // a - b
+function shift(s, at, sign = 1) {
+  const d = parse(s);
+  if (at.d) d.setDate(d.getDate() + sign * at.d);
+  if (at.w) d.setDate(d.getDate() + sign * 7 * at.w);
+  if (at.m) d.setMonth(d.getMonth() + sign * at.m);
+  if (at.y) d.setFullYear(d.getFullYear() + sign * at.y);
+  return toStr(d);
+}
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const fmt = s => { if (!s) return '—'; const d = parse(s); return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`; };
+const fmtTs = ts => { const d = new Date(ts); return `${fmt(toStr(d))}, ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+function ageStr(dob, ref = today()) {
+  const days = diffDays(ref, dob);
+  if (days < 0) return 'Not born';
+  const a = parse(dob), b = parse(ref);
+  let months = (b.getFullYear() - a.getFullYear()) * 12 + b.getMonth() - a.getMonth();
+  if (b.getDate() < a.getDate()) months--;
+  if (days < 14) return days + (days === 1 ? ' day' : ' days');
+  if (months < 3) return Math.floor(days / 7) + ' weeks';
+  if (months < 24) return months + ' months';
+  const y = Math.floor(months / 12), m = months % 12;
+  return y + ' yrs' + (m ? ` ${m} mo` : '');
+}
+const initials = n => n.replace(/^Dr\.?\s*/i, '').split(/\s+/).map(w => w[0]).slice(0, 2).join('').toUpperCase();
+const uid = () => Math.random().toString(36).slice(2, 10);
+
+/* ---------- Data store ---------- */
+let db, session;
+const ui = { view: null, params: {}, loginTab: 'staff' };
+
+function save() { localStorage.setItem(DB_KEY, JSON.stringify(db)); }
+function load() {
+  try { db = JSON.parse(localStorage.getItem(DB_KEY)); } catch (e) { db = null; }
+  if (!db || db.version !== 1) { db = seed(); save(); }
+  try { session = JSON.parse(localStorage.getItem(SESSION_KEY)); } catch (e) { session = null; }
+}
+function setSession(s) { session = s; s ? localStorage.setItem(SESSION_KEY, JSON.stringify(s)) : localStorage.removeItem(SESSION_KEY); }
+function me() {
+  if (!session) return null;
+  if (session.type === 'parent') {
+    const p = db.patients.find(x => x.id === session.pid);
+    return p ? { name: p.parent, role: 'parent', pid: p.id } : null;
+  }
+  return db.users.find(u => u.id === session.id) || null;
+}
+function log(text) {
+  const u = me();
+  db.activity.unshift({ ts: Date.now(), user: u ? u.name : 'System', role: u ? u.role : '', text });
+  db.activity = db.activity.slice(0, 300);
+}
+const getP = id => db.patients.find(p => p.id === id);
+
+/* ---------- Vaccine status engine ---------- */
+function doseInfo(p, v, T = today()) {
+  const due = shift(p.dob, v.at);
+  const g = p.doses[v.key];
+  if (g) return { due, status: 'given', given: g };
+  if (v.maxDays != null && diffDays(T, p.dob) > v.maxDays) return { due, status: 'missed' };
+  const dd = diffDays(due, T);
+  if (dd > 7) return { due, status: 'scheduled', dd };
+  if (dd > 0) return { due, status: 'soon', dd };
+  if (dd === 0) return { due, status: 'due', dd };
+  return { due, status: 'overdue', dd };
+}
+function summary(p, T = today()) {
+  const items = SCHEDULE.map(v => ({ v, ...doseInfo(p, v, T) }));
+  const due = items.filter(i => i.status === 'due');
+  const overdue = items.filter(i => i.status === 'overdue');
+  const soon = items.filter(i => i.status === 'soon');
+  const pendingAll = items.filter(i => ['due', 'overdue', 'soon', 'scheduled'].includes(i.status)).sort((a, b) => a.due < b.due ? -1 : 1);
+  const given = items.filter(i => i.status === 'given').length;
+  const eligible = items.filter(i => i.due <= T).length;
+  const state = overdue.length ? 'overdue' : due.length ? 'due' : soon.length ? 'soon' : 'ok';
+  return { items, due, overdue, soon, next: pendingAll[0], given, eligible, total: items.length, state };
+}
+const STATUS = {
+  given: ['Given', 'green'], due: ['Due today', 'orange'], overdue: ['Overdue', 'red'],
+  soon: ['Due soon', 'blue'], scheduled: ['Scheduled', 'grey'], missed: ['Age limit passed', 'dark'],
+  ok: ['Up to date', 'green'],
+};
+function pill(status, extra) {
+  const [label, cls] = STATUS[status];
+  return `<span class="pill ${cls}">${label}${extra ? ' · ' + extra : ''}</span>`;
+}
+function statePill(s) {
+  if (s.state === 'overdue') return pill('overdue', s.overdue.length + (s.overdue.length > 1 ? ' doses' : ' dose'));
+  if (s.state === 'due') return pill('due');
+  if (s.state === 'soon') return pill('soon');
+  return pill('ok');
+}
+
+/* Staff call list */
+function callList(T = today()) {
+  return db.patients.map(p => ({ p, s: summary(p, T) })).filter(({ p, s }) => {
+    if (!s.due.length && !s.overdue.length) return false;
+    const last = p.calls[p.calls.length - 1];
+    if (last && last.nextDate && last.nextDate > T && last.date !== T) return false; // rescheduled to a later date
+    return true;
+  }).map(x => {
+    const last = x.p.calls[x.p.calls.length - 1];
+    x.last = last; x.calledToday = !!(last && last.date === T);
+    x.maxOver = Math.max(0, ...x.s.overdue.map(i => -i.dd));
+    return x;
+  }).sort((a, b) => b.maxOver - a.maxOver);
+}
+
+/* ---------- Seed demo data ---------- */
+function mulberry32(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+function seed() {
+  const T = today(), r = mulberry32(97531);
+  const pick = a => a[Math.floor(r() * a.length)];
+  const ri = (a, b) => a + Math.floor(r() * (b - a + 1));
+  const batch = () => pick(['BCG', 'OPV', 'PEN', 'ROT', 'PCV', 'MR', 'IPV', 'JE']) + ri(2024, 2026) + '-' + ri(100, 999);
+  const doctors = ['Dr. Priya Sharma', 'Dr. Rakesh Iyer'];
+  const users = [
+    { id: 'u1', username: 'admin', password: 'admin123', name: 'Anil Mehta', role: 'admin' },
+    { id: 'u2', username: 'doctor', password: 'doctor123', name: 'Dr. Priya Sharma', role: 'doctor' },
+    { id: 'u3', username: 'staff', password: 'staff123', name: 'Ramesh Kumar', role: 'staff' },
+    { id: 'u4', username: 'drrakesh', password: 'doctor123', name: 'Dr. Rakesh Iyer', role: 'doctor' },
+  ];
+  const kids = [['Aarav', 'M'], ['Ananya', 'F'], ['Vivaan', 'M'], ['Diya', 'F'], ['Ishaan', 'M'], ['Saanvi', 'F'], ['Arjun', 'M'], ['Kavya', 'F'], ['Reyansh', 'M'], ['Myra', 'F'], ['Vihaan', 'M'], ['Aadhya', 'F'], ['Krishna', 'M'], ['Anika', 'F'], ['Sai', 'M'], ['Pari', 'F'], ['Ayaan', 'M'], ['Riya', 'F'], ['Kabir', 'M'], ['Navya', 'F'], ['Dhruv', 'M'], ['Ira', 'F'], ['Rudra', 'M'], ['Meera', 'F'], ['Atharv', 'M'], ['Tara', 'F'], ['Shaurya', 'M'], ['Avni', 'F'], ['Om', 'M'], ['Zara', 'F'], ['Ved', 'M'], ['Kiara', 'F'], ['Arnav', 'M'], ['Siya', 'F'], ['Yash', 'M'], ['Prisha', 'F']];
+  const surnames = ['Sharma', 'Patel', 'Reddy', 'Iyer', 'Singh', 'Gupta', 'Nair', 'Khan', 'Das', 'Joshi', 'Mehta', 'Rao', 'Verma', 'Kulkarni', 'Banerjee', 'Pillai', 'Chauhan', 'Shah', 'Yadav', 'Menon'];
+  const parents = ['Sunita', 'Rajesh', 'Pooja', 'Amit', 'Neha', 'Suresh', 'Kavita', 'Vikram', 'Anjali', 'Manoj', 'Rekha', 'Sanjay', 'Deepa', 'Rahul', 'Lakshmi', 'Farhan', 'Priyanka', 'Arvind'];
+  const areas = ['Andheri East, Mumbai', 'Koramangala, Bengaluru', 'Kothrud, Pune', 'Salt Lake, Kolkata', 'T. Nagar, Chennai', 'Gachibowli, Hyderabad', 'Vaishali Nagar, Jaipur', 'Navrangpura, Ahmedabad', 'Dwarka, New Delhi', 'Gomti Nagar, Lucknow'];
+  const exact = [{ d: 0 }, { w: 6 }, { w: 10 }, { w: 14 }, { m: 9 }, { m: 16 }, { y: 5 }, { w: 6 }, { w: 14 }, { m: 9 }, { y: 10 }];
+  const patients = [];
+  kids.forEach(([first, gender], i) => {
+    let dob;
+    if (i < exact.length) dob = shift(T, exact[i], -1); // milestone falls exactly today
+    else {
+      const x = r();
+      dob = addDays(T, -(x < 0.55 ? ri(3, 700) : x < 0.88 ? ri(700, 2600) : ri(3300, 6200)));
+    }
+    const sur = pick(surnames);
+    const defaulter = i < exact.length ? i % 4 === 1 : r() < 0.45;
+    const lag = defaulter ? ri(20, 240) : 0;
+    const p = {
+      id: 'VT-' + (1001 + i), name: `${first} ${sur}`, gender, dob,
+      parent: `${pick(parents)} ${sur}`,
+      phone: i === 0 ? '9876543210' : String(9000000000 + Math.floor(r() * 999999999)),
+      address: pick(areas), notes: '', doses: {}, calls: [],
+      createdBy: pick(doctors), createdAt: dob,
+    };
+    SCHEDULE.forEach(v => {
+      const due = shift(dob, v.at), since = diffDays(T, due);
+      if (since <= 0) return;
+      if (defaulter && since <= lag) return;
+      if (!defaulter && since <= 3 && r() < 0.5) return;
+      if (v.maxDays != null && diffDays(due, dob) > v.maxDays) return;
+      p.doses[v.key] = { date: addDays(due, ri(0, Math.min(4, since - 1))), by: pick(doctors), batch: batch(), notes: '' };
+    });
+    if (i === 3 || i === 9) { // already vaccinated today
+      SCHEDULE.forEach(v => { if (shift(dob, v.at) === T) p.doses[v.key] = { date: T, by: 'Dr. Priya Sharma', batch: batch(), notes: '' }; });
+    }
+    patients.push(p);
+  });
+  // Call history
+  let resToday = false, resLater = false;
+  patients.forEach(p => {
+    const s = summary(p, T);
+    if (!s.overdue.length) return;
+    if (!resToday) { p.calls.push({ date: addDays(T, -3), by: 'Ramesh Kumar', outcome: 'Rescheduled', nextDate: T, note: 'Parent travelling, will come today' }); resToday = true; return; }
+    if (!resLater) { p.calls.push({ date: addDays(T, -1), by: 'Ramesh Kumar', outcome: 'Rescheduled', nextDate: addDays(T, 2), note: 'Child has mild fever' }); resLater = true; return; }
+    if (r() < 0.4) p.calls.push({ date: addDays(T, -1), by: 'Ramesh Kumar', outcome: 'No answer', nextDate: '', note: '' });
+  });
+  const now = Date.now();
+  const activity = [
+    { ts: now - 3600e3 * 2, user: 'Dr. Priya Sharma', role: 'doctor', text: `Recorded vaccination for ${patients[3].name} (${patients[3].id})` },
+    { ts: now - 3600e3 * 20, user: 'Ramesh Kumar', role: 'staff', text: 'Logged reminder calls for overdue patients' },
+    { ts: now - 3600e3 * 26, user: 'Anil Mehta', role: 'admin', text: 'Demo database created' },
+  ];
+  return { version: 1, users, patients, activity, nextId: 1001 + kids.length, seededOn: T };
+}
+
+/* ---------- Navigation ---------- */
+const NAV = {
+  admin: [['overview', 'Overview', '📊'], ['patients', 'Patients', '👶'], ['add', 'Add Patient', '➕'], ['calls', 'Call List', '📞'], ['upcoming', 'Upcoming', '🗓️'], ['users', 'Users & Logins', '👥'], ['schedule', 'Vaccine Schedule', '📅'], ['activity', 'Activity Log', '📝']],
+  doctor: [['dashboard', 'Dashboard', '🩺'], ['patients', 'Patients', '👶'], ['add', 'Add Patient', '➕'], ['upcoming', 'Upcoming', '🗓️'], ['schedule', 'Vaccine Schedule', '📅']],
+  staff: [['calls', "Today's Calls", '📞'], ['upcoming', 'Upcoming', '🗓️'], ['patients', 'Patients', '👶'], ['add', 'Add Patient', '➕'], ['schedule', 'Vaccine Schedule', '📅']],
+  parent: [['mycard', 'My Vaccines', '💉'], ['schedule', 'Vaccine Schedule', '📅']],
+};
+const ROLE_LABEL = { admin: 'Administrator', doctor: 'Doctor', staff: 'Front-desk Staff', parent: 'Parent / Guardian' };
+const can = {
+  give: u => u.role === 'doctor' || u.role === 'admin',
+  edit: u => u.role !== 'parent',
+  del: u => u.role === 'admin',
+  call: u => u.role === 'staff' || u.role === 'admin' || u.role === 'doctor',
+};
+
+function go(view, params = {}) { ui.view = view; ui.params = params; render(); window.scrollTo(0, 0); }
+
+/* ---------- Render root ---------- */
+function render() {
+  const u = me();
+  if (!u) { $('#root').innerHTML = loginView(); return; }
+  if (!ui.view || (!VIEWS[ui.view])) ui.view = NAV[u.role][0][0];
+  const allowed = NAV[u.role].some(n => n[0] === ui.view) || ['patient', 'edit'].includes(ui.view);
+  if (!allowed || (ui.view === 'edit' && !can.edit(u)) || (ui.view === 'patient' && u.role === 'parent')) ui.view = NAV[u.role][0][0];
+  const [title, body] = VIEWS[ui.view](u);
+  $('#root').innerHTML = `
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand"><span class="logo">💉</span><div><b>VaxTrack</b><small>India · UIP Schedule</small></div></div>
+      <div class="me"><div class="avatar ${u.role}">${esc(initials(u.name))}</div><div><b>${esc(u.name)}</b><small>${ROLE_LABEL[u.role]}</small></div></div>
+      <nav>${NAV[u.role].map(([k, l, i]) => `<button class="nav ${ui.view === k ? 'active' : ''}" data-act="nav" data-view="${k}"><span>${i}</span>${l}${k === 'calls' ? `<em>${callList().filter(x => !x.calledToday).length}</em>` : ''}</button>`).join('')}</nav>
+      <button class="nav logout" data-act="logout"><span>🚪</span>Log out</button>
+    </aside>
+    <main>
+      <header class="topbar"><h1>${title}</h1><div class="today">📆 ${fmt(today())}</div></header>
+      <section class="content">${body}</section>
+    </main>
+  </div>`;
+}
+
+/* ---------- Login ---------- */
+function loginView() {
+  const t = ui.loginTab;
+  return `
+  <div class="login-wrap">
+    <div class="login-hero">
+      <div class="brand big"><span class="logo">💉</span><div><b>VaxTrack India</b><small>${CLINIC}</small></div></div>
+      <h2>Every child protected,<br/>every dose on time.</h2>
+      <p>Immunization tracking built on India's National Immunization Schedule (UIP) — for doctors, front-desk staff, administrators and parents.</p>
+      <ul class="features">
+        <li>🩺 <b>Doctors</b> register children & record doses given</li>
+        <li>📞 <b>Staff</b> get a daily call list of due & overdue children</li>
+        <li>📊 <b>Admins</b> monitor coverage and manage logins</li>
+        <li>👨‍👩‍👧 <b>Parents</b> view their child's vaccination card</li>
+      </ul>
+    </div>
+    <div class="login-card">
+      <div class="tabs">
+        <button class="${t === 'staff' ? 'active' : ''}" data-act="logintab" data-tab="staff">Hospital Login</button>
+        <button class="${t === 'parent' ? 'active' : ''}" data-act="logintab" data-tab="parent">Parent / Patient</button>
+      </div>
+      ${t === 'staff' ? `
+      <form data-form="login">
+        <label>Username<input name="username" required autocomplete="username" placeholder="e.g. doctor" /></label>
+        <label>Password<input name="password" type="password" required autocomplete="current-password" placeholder="••••••••" /></label>
+        <button class="btn primary block">Sign in</button>
+      </form>
+      <div class="demo">
+        <p>Demo logins — click to fill</p>
+        <button data-act="fill" data-u="admin" data-p="admin123"><span class="avatar admin">A</span><div><b>Admin</b><small>admin / admin123</small></div></button>
+        <button data-act="fill" data-u="doctor" data-p="doctor123"><span class="avatar doctor">D</span><div><b>Doctor</b><small>doctor / doctor123</small></div></button>
+        <button data-act="fill" data-u="staff" data-p="staff123"><span class="avatar staff">S</span><div><b>Staff</b><small>staff / staff123</small></div></button>
+      </div>` : `
+      <form data-form="parentlogin">
+        <label>Patient ID<input name="pid" required placeholder="e.g. VT-1001" /></label>
+        <label>Registered mobile number<input name="phone" required inputmode="numeric" maxlength="10" placeholder="10-digit mobile" /></label>
+        <button class="btn primary block">View vaccination card</button>
+      </form>
+      <div class="demo">
+        <p>Demo parent login — click to fill</p>
+        <button data-act="fillparent" data-u="VT-1001" data-p="9876543210"><span class="avatar parent">P</span><div><b>Parent of VT-1001</b><small>VT-1001 / 9876543210</small></div></button>
+      </div>`}
+    </div>
+  </div>`;
+}
+
+/* ---------- Shared pieces ---------- */
+const stat = (label, value, icon, cls = '', act = '') => `<div class="stat ${cls}" ${act}><div class="icon">${icon}</div><div><b>${value}</b><small>${label}</small></div></div>`;
+const empty = (msg, icon = '🎉') => `<div class="empty"><div>${icon}</div><p>${msg}</p></div>`;
+const vaxChips = items => items.map(i => `<span class="chip ${i.status}">${esc(i.v.name)}${i.status === 'overdue' ? ` <i>${-i.dd}d late</i>` : ''}</span>`).join('');
+const telLink = p => `<a class="phone" href="tel:+91${esc(p.phone)}">📱 ${esc(p.phone.replace(/(\d{5})(\d{5})/, '$1 $2'))}</a>`;
+function waLink(p, items) {
+  const list = items.map(i => i.v.name).join(', ');
+  const msg = `Namaste ${p.parent}, this is a reminder from ${CLINIC}. ${p.name} (${p.id}) is due for: ${list}. Please visit the clinic at the earliest. Thank you!`;
+  return `https://wa.me/91${p.phone}?text=${encodeURIComponent(msg)}`;
+}
+
+/* ---------- Views ---------- */
+const VIEWS = {
+  /* Doctor dashboard */
+  dashboard(u) {
+    const T = today();
+    const all = db.patients.map(p => ({ p, s: summary(p, T) }));
+    const dueToday = all.filter(x => x.s.due.length || x.s.overdue.length);
+    const givenToday = [];
+    db.patients.forEach(p => SCHEDULE.forEach(v => { const g = p.doses[v.key]; if (g && g.date === T) givenToday.push({ p, v, g }); }));
+    const visits = db.patients.filter(p => { const l = p.calls[p.calls.length - 1]; return l && l.nextDate === T; });
+    return [`Good day, ${esc(u.name)}`, `
+      <div class="stats">
+        ${stat('Registered children', db.patients.length, '👶', '', 'data-act="nav" data-view="patients"')}
+        ${stat('Doses due today', all.reduce((n, x) => n + x.s.due.length, 0), '⏰', 'orange')}
+        ${stat('Children with overdue doses', all.filter(x => x.s.overdue.length).length, '⚠️', 'red')}
+        ${stat('Doses given today', givenToday.length, '✅', 'green')}
+      </div>
+      <div class="grid2">
+        <div class="card">
+          <div class="card-h"><h3>Children to vaccinate</h3><span class="muted">${dueToday.length} children</span></div>
+          ${dueToday.length ? `<div class="list">${dueToday.sort((a, b) => b.s.overdue.length - a.s.overdue.length).map(({ p, s }) => `
+            <div class="row-item" data-act="open" data-id="${p.id}">
+              <div class="avatar sm ${p.gender === 'F' ? 'f' : 'm'}">${esc(initials(p.name))}</div>
+              <div class="grow"><b>${esc(p.name)}</b> <span class="muted">${p.id} · ${ageStr(p.dob)}</span>
+                <div class="chips">${vaxChips([...s.overdue, ...s.due])}</div></div>
+              ${visits.includes(p) ? '<span class="pill blue">Visit confirmed</span>' : ''}
+              ${can.give(u) ? `<button class="btn sm primary" data-act="give" data-id="${p.id}">Vaccinate</button>` : ''}
+            </div>`).join('')}</div>` : empty('No children due today.')}
+        </div>
+        <div class="card">
+          <div class="card-h"><h3>Given today</h3><span class="muted">${givenToday.length} doses</span></div>
+          ${givenToday.length ? `<div class="list">${givenToday.map(({ p, v, g }) => `
+            <div class="row-item" data-act="open" data-id="${p.id}"><span class="tick">✓</span>
+              <div class="grow"><b>${esc(v.name)}</b> — ${esc(p.name)}<div class="muted">${esc(g.by)}${g.batch ? ' · Batch ' + esc(g.batch) : ''}</div></div></div>`).join('')}</div>` : empty('No doses recorded yet today.', '💉')}
+        </div>
+      </div>`];
+  },
+
+  /* Admin overview */
+  overview(u) {
+    const T = today();
+    const all = db.patients.map(p => ({ p, s: summary(p, T) }));
+    const totalGiven = all.reduce((n, x) => n + x.s.given, 0);
+    const eligible = all.reduce((n, x) => n + x.s.eligible, 0);
+    const cov = eligible ? Math.round(totalGiven / eligible * 100) : 0;
+    const keyV = ['bcg', 'penta1', 'penta3', 'rota3', 'pcv2', 'mr1', 'mr2', 'dptb1', 'dptb2', 'td10'];
+    const bars = keyV.map(k => {
+      const v = SCHEDULE.find(x => x.key === k);
+      const el = db.patients.filter(p => shift(p.dob, v.at) <= T);
+      const g = el.filter(p => p.doses[k]).length;
+      const pct = el.length ? Math.round(g / el.length * 100) : 0;
+      return `<div class="bar"><span>${esc(v.name)}</span><div class="track"><div style="width:${pct}%" class="${pct >= 90 ? 'g' : pct >= 70 ? 'o' : 'r'}"></div></div><b>${pct}%</b><small>${g}/${el.length}</small></div>`;
+    }).join('');
+    const roles = r => db.users.filter(x => x.role === r).length;
+    const cl = callList();
+    return ['Administrator overview', `
+      <div class="stats">
+        ${stat('Registered children', db.patients.length, '👶', '', 'data-act="nav" data-view="patients"')}
+        ${stat('Overall coverage', cov + '%', '🛡️', 'green')}
+        ${stat('Children overdue', all.filter(x => x.s.overdue.length).length, '⚠️', 'red')}
+        ${stat('Calls pending today', cl.filter(x => !x.calledToday).length, '📞', 'orange', 'data-act="nav" data-view="calls"')}
+      </div>
+      <div class="grid2">
+        <div class="card"><div class="card-h"><h3>Coverage by key vaccine</h3><span class="muted">Children eligible by age</span></div><div class="bars">${bars}</div></div>
+        <div class="card">
+          <div class="card-h"><h3>Team</h3><button class="btn sm" data-act="nav" data-view="users">Manage</button></div>
+          <div class="team"><div><b>${roles('admin')}</b><small>Admins</small></div><div><b>${roles('doctor')}</b><small>Doctors</small></div><div><b>${roles('staff')}</b><small>Staff</small></div></div>
+          <div class="card-h" style="margin-top:18px"><h3>Recent activity</h3><button class="btn sm" data-act="nav" data-view="activity">View all</button></div>
+          <div class="list">${db.activity.slice(0, 6).map(a => `<div class="act"><span class="avatar xs ${a.role}">${esc(initials(a.user))}</span><div><b>${esc(a.user)}</b> ${esc(a.text)}<small>${fmtTs(a.ts)}</small></div></div>`).join('')}</div>
+          <div class="danger-zone"><button class="btn sm" data-act="export">⬇️ Export CSV</button><button class="btn sm danger" data-act="reset">↺ Reset demo data</button></div>
+        </div>
+      </div>`];
+  },
+
+  /* Patients list */
+  patients(u) {
+    const q = ui.params.q || '', f = ui.params.f || 'all';
+    return ['Patients', `
+      <div class="toolbar">
+        <input id="psearch" class="search" placeholder="🔍  Search by name, ID, parent or phone…" value="${esc(q)}" />
+        <select id="pfilter">
+          ${[['all', 'All children'], ['overdue', 'Overdue'], ['due', 'Due today'], ['soon', 'Due in 7 days'], ['ok', 'Up to date']].map(([k, l]) => `<option value="${k}" ${f === k ? 'selected' : ''}>${l}</option>`).join('')}
+        </select>
+        <button class="btn primary" data-act="nav" data-view="add">➕ Add patient</button>
+      </div>
+      <div class="card flush" id="ptable">${patientTable(u)}</div>`];
+  },
+
+  /* Add / edit patient */
+  add(u) { return ['Register new patient', patientForm(null)]; },
+  edit(u) { const p = getP(ui.params.id); return p ? [`Edit — ${esc(p.name)}`, patientForm(p)] : ['Not found', empty('Patient not found', '🔍')]; },
+
+  /* Patient detail */
+  patient(u) {
+    const p = getP(ui.params.id);
+    if (!p) return ['Not found', empty('Patient not found', '🔍')];
+    return [`<button class="back" data-act="nav" data-view="patients">←</button> ${esc(p.name)}`, patientDetail(p, u)];
+  },
+
+  /* Staff call list */
+  calls(u) {
+    const tab = ui.params.tab || 'pending';
+    const list = callList();
+    const pend = list.filter(x => !x.calledToday), done = list.filter(x => x.calledToday);
+    const shown = tab === 'pending' ? pend : done;
+    const T = today();
+    const upcoming7 = db.patients.filter(p => summary(p, T).soon.length).length;
+    const confirmed = db.patients.filter(p => { const l = p.calls[p.calls.length - 1]; return l && l.nextDate === T; }).length;
+    return ["Today's call list", `
+      <div class="stats">
+        ${stat('To call today', pend.length, '📞', 'orange')}
+        ${stat('Called today', done.length, '✅', 'green')}
+        ${stat('Visits expected today', confirmed, '🏥', 'blue')}
+        ${stat('Due in next 7 days', upcoming7, '🗓️', '', 'data-act="nav" data-view="upcoming"')}
+      </div>
+      <div class="seg">
+        <button class="${tab === 'pending' ? 'active' : ''}" data-act="calltab" data-tab="pending">Pending (${pend.length})</button>
+        <button class="${tab === 'done' ? 'active' : ''}" data-act="calltab" data-tab="done">Called today (${done.length})</button>
+      </div>
+      ${shown.length ? `<div class="call-grid">${shown.map(({ p, s, last, maxOver }) => `
+        <div class="call-card ${maxOver > 30 ? 'urgent' : ''}">
+          <div class="cc-top">
+            <div class="avatar sm ${p.gender === 'F' ? 'f' : 'm'}">${esc(initials(p.name))}</div>
+            <div class="grow"><b>${esc(p.name)}</b><div class="muted">${p.id} · ${ageStr(p.dob)} · Parent: ${esc(p.parent)}</div></div>
+            ${maxOver ? `<span class="pill red">${maxOver}d overdue</span>` : '<span class="pill orange">Due today</span>'}
+          </div>
+          <div class="chips">${vaxChips([...s.overdue, ...s.due])}</div>
+          ${last ? `<div class="last-call">Last call: <b>${esc(last.outcome)}</b> · ${fmt(last.date)} by ${esc(last.by)}${last.nextDate ? ` · Visit ${fmt(last.nextDate)}` : ''}${last.note ? `<br/><i>“${esc(last.note)}”</i>` : ''}</div>` : '<div class="last-call muted">Not contacted yet</div>'}
+          <div class="cc-actions">
+            ${telLink(p)}
+            <a class="btn sm wa" target="_blank" rel="noopener" href="${waLink(p, [...s.overdue, ...s.due])}">WhatsApp</a>
+            <button class="btn sm primary" data-act="logcall" data-id="${p.id}">Log call</button>
+            <button class="btn sm" data-act="open" data-id="${p.id}">View</button>
+          </div>
+        </div>`).join('')}</div>` : empty(tab === 'pending' ? 'All calls done for today. Great work!' : 'No calls logged yet today.', tab === 'pending' ? '🎉' : '📞')}`];
+  },
+
+  /* Upcoming 7 days */
+  upcoming(u) {
+    const T = today();
+    const days = [];
+    for (let i = 1; i <= 7; i++) {
+      const d = addDays(T, i);
+      const rows = [];
+      db.patients.forEach(p => { const items = SCHEDULE.filter(v => !p.doses[v.key] && shift(p.dob, v.at) === d).map(v => ({ v, status: 'soon' })); if (items.length) rows.push({ p, items }); });
+      const visits = db.patients.filter(p => { const l = p.calls[p.calls.length - 1]; return l && l.nextDate === d; });
+      days.push({ d, rows, visits });
+    }
+    return ['Upcoming — next 7 days', days.map(({ d, rows, visits }) => `
+      <div class="card">
+        <div class="card-h"><h3>${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][parse(d).getDay()]}, ${fmt(d)}</h3><span class="muted">${rows.length} due${visits.length ? ` · ${visits.length} rescheduled visit(s)` : ''}</span></div>
+        ${rows.length || visits.length ? `<div class="list">
+          ${rows.map(({ p, items }) => `<div class="row-item" data-act="open" data-id="${p.id}"><div class="avatar sm ${p.gender === 'F' ? 'f' : 'm'}">${esc(initials(p.name))}</div><div class="grow"><b>${esc(p.name)}</b> <span class="muted">${p.id} · ${esc(p.parent)} · ${esc(p.phone)}</span><div class="chips">${vaxChips(items)}</div></div></div>`).join('')}
+          ${visits.map(p => `<div class="row-item" data-act="open" data-id="${p.id}"><span class="pill blue">Rescheduled</span><div class="grow"><b>${esc(p.name)}</b> <span class="muted">${p.id} · ${esc(p.calls[p.calls.length - 1].note || '')}</span></div></div>`).join('')}
+        </div>` : '<p class="muted small">Nothing scheduled.</p>'}
+      </div>`).join('')];
+  },
+
+  /* Users */
+  users(u) {
+    return ['Users & logins', `
+      <div class="grid2 wide-left">
+        <div class="card flush">
+          <table class="table"><thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Password</th><th></th></tr></thead><tbody>
+          ${db.users.map(x => `<tr><td><div class="cell-user"><span class="avatar xs ${x.role}">${esc(initials(x.name))}</span>${esc(x.name)}</div></td><td><code>${esc(x.username)}</code></td><td><span class="role ${x.role}">${ROLE_LABEL[x.role]}</span></td><td><code>${esc(x.password)}</code></td>
+            <td class="right"><button class="btn sm" data-act="resetpw" data-id="${x.id}">Change password</button> ${x.id !== u.id ? `<button class="btn sm danger" data-act="deluser" data-id="${x.id}">Remove</button>` : ''}</td></tr>`).join('')}
+          </tbody></table>
+        </div>
+        <div class="card">
+          <h3>Add a login</h3>
+          <form data-form="user" class="form">
+            <label>Full name<input name="name" required placeholder="e.g. Dr. Neha Kapoor" /></label>
+            <label>Username<input name="username" required pattern="[a-zA-Z0-9_.]+" placeholder="e.g. drneha" /></label>
+            <label>Password<input name="password" required minlength="4" placeholder="min 4 characters" /></label>
+            <label>Role<select name="role"><option value="doctor">Doctor</option><option value="staff">Front-desk Staff</option><option value="admin">Administrator</option></select></label>
+            <button class="btn primary block">Create login</button>
+          </form>
+        </div>
+      </div>`];
+  },
+
+  /* Schedule reference */
+  schedule(u) {
+    const groups = {};
+    SCHEDULE.forEach(v => (groups[v.age] = groups[v.age] || []).push(v));
+    return ['National Immunization Schedule (India)', `
+      <div class="note">Based on the Universal Immunization Programme (UIP), Ministry of Health & Family Welfare, Govt. of India. JE vaccine is given only in endemic districts. Always follow your doctor's advice.</div>
+      <div class="card flush"><table class="table"><thead><tr><th>Age</th><th>Vaccine</th><th>Protects against</th><th>Route · Site</th></tr></thead><tbody>
+      ${Object.entries(groups).map(([age, vs]) => vs.map((v, i) => `<tr>${i === 0 ? `<td rowspan="${vs.length}" class="age-cell">${esc(age)}</td>` : ''}<td><b>${esc(v.name)}</b></td><td>${esc(v.protects)}</td><td class="muted">${esc(v.route)}</td></tr>`).join('')).join('')}
+      </tbody></table></div>`];
+  },
+
+  /* Activity */
+  activity(u) {
+    return ['Activity log', `<div class="card"><div class="list">${db.activity.map(a => `<div class="act"><span class="avatar xs ${a.role}">${esc(initials(a.user))}</span><div><b>${esc(a.user)}</b> <span class="role ${a.role}">${ROLE_LABEL[a.role] || ''}</span> ${esc(a.text)}<small>${fmtTs(a.ts)}</small></div></div>`).join('') || empty('No activity yet', '📝')}</div></div>`];
+  },
+
+  /* Parent card */
+  mycard(u) {
+    const p = getP(u.pid);
+    return [`${esc(p.name)}'s vaccination card`, patientDetail(p, u)];
+  },
+};
+
+function patientTable(u = me()) {
+  const T = today();
+  const q = (ui.params.q || '').toLowerCase().trim(), f = ui.params.f || 'all';
+  const rows = db.patients.map(p => ({ p, s: summary(p, T) }))
+    .filter(({ p }) => !q || [p.name, p.id, p.parent, p.phone].some(x => x.toLowerCase().includes(q)))
+    .filter(({ s }) => f === 'all' || s.state === f)
+    .sort((a, b) => b.p.id.localeCompare(a.p.id));
+  if (!rows.length) return empty('No patients match your search.', '🔍');
+  return `<table class="table hover"><thead><tr><th>Child</th><th>Age</th><th>Parent / Phone</th><th>Next dose</th><th>Progress</th><th>Status</th></tr></thead><tbody>
+    ${rows.map(({ p, s }) => `<tr data-act="open" data-id="${p.id}">
+      <td><div class="cell-user"><span class="avatar xs ${p.gender === 'F' ? 'f' : 'm'}">${esc(initials(p.name))}</span><div><b>${esc(p.name)}</b><small>${p.id}</small></div></div></td>
+      <td>${ageStr(p.dob)}<small>${fmt(p.dob)}</small></td>
+      <td>${esc(p.parent)}<small>${esc(p.phone)}</small></td>
+      <td>${s.next ? `${esc(s.next.v.name)}<small>${fmt(s.next.due)}</small>` : '<span class="muted">Schedule complete</span>'}</td>
+      <td><div class="mini-track"><div style="width:${Math.round(s.given / s.total * 100)}%"></div></div><small>${s.given}/${s.total}</small></td>
+      <td>${statePill(s)}</td></tr>`).join('')}
+  </tbody></table>`;
+}
+
+function patientForm(p) {
+  const v = p || { name: '', gender: '', dob: '', parent: '', phone: '', address: '', notes: '' };
+  return `<div class="card form-card">
+    <form data-form="patient" class="form two">
+      <input type="hidden" name="id" value="${p ? p.id : ''}" />
+      <label>Child's full name *<input name="name" required value="${esc(v.name)}" placeholder="e.g. Aarav Sharma" /></label>
+      <label>Date of birth *<input name="dob" type="date" required max="${today()}" value="${esc(v.dob)}" /></label>
+      <label>Gender *<select name="gender" required><option value="">Select…</option><option value="M" ${v.gender === 'M' ? 'selected' : ''}>Male</option><option value="F" ${v.gender === 'F' ? 'selected' : ''}>Female</option></select></label>
+      <label>Parent / Guardian name *<input name="parent" required value="${esc(v.parent)}" placeholder="e.g. Sunita Sharma" /></label>
+      <label>Mobile number *<input name="phone" required pattern="[6-9][0-9]{9}" maxlength="10" inputmode="numeric" value="${esc(v.phone)}" placeholder="10-digit Indian mobile" title="10-digit mobile number starting with 6-9" /></label>
+      <label>Address / Area<input name="address" value="${esc(v.address)}" placeholder="e.g. Kothrud, Pune" /></label>
+      <label class="full">Notes (allergies, medical history)<textarea name="notes" rows="3" placeholder="Optional">${esc(v.notes)}</textarea></label>
+      <div class="full actions">
+        <button type="button" class="btn" data-act="${p ? 'open' : 'nav'}" data-id="${p ? p.id : ''}" data-view="patients">Cancel</button>
+        <button class="btn primary">${p ? 'Save changes' : 'Register patient'}</button>
+      </div>
+    </form>
+    ${p ? '' : '<p class="muted small">After registration, the full UIP schedule is generated automatically from the date of birth. Doses already given elsewhere can be marked on the patient page.</p>'}
+  </div>`;
+}
+
+function patientDetail(p, u) {
+  const T = today();
+  const s = summary(p, T);
+  const pct = Math.round(s.given / s.total * 100);
+  const groups = {};
+  s.items.forEach(i => (groups[i.v.age] = groups[i.v.age] || []).push(i));
+  const actionable = [...s.overdue, ...s.due];
+  const parent = u.role === 'parent';
+  return `
+  <div class="p-head card">
+    <div class="avatar lg ${p.gender === 'F' ? 'f' : 'm'}">${esc(initials(p.name))}</div>
+    <div class="grow">
+      <h2>${esc(p.name)} <span class="muted">${p.id}</span></h2>
+      <div class="meta">
+        <span>🎂 ${fmt(p.dob)} (${ageStr(p.dob)})</span><span>${p.gender === 'F' ? '♀ Female' : '♂ Male'}</span>
+        <span>👤 ${esc(p.parent)}</span><span>📱 ${esc(p.phone)}</span>${p.address ? `<span>📍 ${esc(p.address)}</span>` : ''}
+      </div>
+      ${p.notes ? `<div class="pnotes">📝 ${esc(p.notes)}</div>` : ''}
+    </div>
+    <div class="p-actions">
+      ${can.give(u) && actionable.length ? `<button class="btn primary" data-act="give" data-id="${p.id}">💉 Vaccinate (${actionable.length})</button>` : ''}
+      ${can.call(u) && !parent ? `<button class="btn" data-act="logcall" data-id="${p.id}">📞 Log call</button>` : ''}
+      ${can.edit(u) ? `<button class="btn" data-act="edit" data-id="${p.id}">✏️ Edit</button>` : ''}
+      ${parent ? `<button class="btn" data-act="print">🖨️ Print card</button>` : ''}
+      ${can.del(u) ? `<button class="btn danger" data-act="delpatient" data-id="${p.id}">Delete</button>` : ''}
+    </div>
+  </div>
+  <div class="stats">
+    <div class="stat"><div class="ring" style="--p:${pct}"><span>${pct}%</span></div><div><b>${s.given}/${s.total}</b><small>Doses completed</small></div></div>
+    ${stat('Next dose', s.next ? esc(s.next.v.name) : 'All done', '📅', 'blue')}
+    ${stat('Next due date', s.next ? fmt(s.next.due) : '—', '⏰', s.next && s.next.status === 'overdue' ? 'red' : '')}
+    ${stat('Overdue doses', s.overdue.length, '⚠️', s.overdue.length ? 'red' : 'green')}
+  </div>
+  ${s.overdue.length ? `<div class="alert red">⚠️ ${s.overdue.length} dose(s) overdue: <b>${s.overdue.map(i => esc(i.v.name)).join(', ')}</b>. ${parent ? 'Please visit the clinic as soon as possible.' : ''}</div>` : ''}
+  ${s.due.length ? `<div class="alert orange">⏰ Due today: <b>${s.due.map(i => esc(i.v.name)).join(', ')}</b></div>` : ''}
+  <div class="card flush">
+    <table class="table sched"><thead><tr><th>Age</th><th>Vaccine</th><th>Due date</th><th>Status</th><th>Given on / by</th>${can.give(u) ? '<th></th>' : ''}</tr></thead><tbody>
+    ${Object.entries(groups).map(([age, items]) => items.map((i, k) => `<tr class="st-${i.status}">
+      ${k === 0 ? `<td rowspan="${items.length}" class="age-cell">${esc(age)}</td>` : ''}
+      <td><b>${esc(i.v.name)}</b><small>${esc(i.v.protects)}</small></td>
+      <td>${fmt(i.due)}</td>
+      <td>${pill(i.status, i.status === 'overdue' ? `${-i.dd}d` : i.status === 'soon' ? `in ${i.dd}d` : '')}</td>
+      <td>${i.given ? `${fmt(i.given.date)}<small>${esc(i.given.by)}${i.given.batch ? ' · ' + esc(i.given.batch) : ''}</small>` : '<span class="muted">—</span>'}</td>
+      ${can.give(u) ? `<td class="right">${i.status === 'given' ? `<button class="btn xs ghost" data-act="undo" data-id="${p.id}" data-key="${i.v.key}" title="Undo">Undo</button>` : i.status !== 'missed' ? `<button class="btn xs ${['due', 'overdue'].includes(i.status) ? 'primary' : ''}" data-act="give" data-id="${p.id}" data-key="${i.v.key}">Mark given</button>` : ''}</td>` : ''}
+    </tr>`).join('')).join('')}
+    </tbody></table>
+  </div>
+  ${!parent ? `<div class="card"><div class="card-h"><h3>Call history</h3><span class="muted">${p.calls.length} call(s)</span></div>
+    ${p.calls.length ? `<div class="list">${[...p.calls].reverse().map(c => `<div class="act"><span class="avatar xs staff">📞</span><div><b>${esc(c.outcome)}</b>${c.nextDate ? ` · visit on ${fmt(c.nextDate)}` : ''}${c.note ? ` — <i>${esc(c.note)}</i>` : ''}<small>${fmt(c.date)} · ${esc(c.by)}</small></div></div>`).join('')}</div>` : '<p class="muted small">No calls logged.</p>'}
+  </div>` : ''}`;
+}
+
+/* ---------- Modals & toasts ---------- */
+function modal(title, body) {
+  $('#modal-root').innerHTML = `<div class="overlay" data-act="closemodal"><div class="modal"><div class="modal-h"><h3>${title}</h3><button class="x" data-act="closemodal">✕</button></div>${body}</div></div>`;
+  const f = $('#modal-root input:not([type=hidden]), #modal-root select'); if (f) f.focus();
+}
+const closeModal = () => { $('#modal-root').innerHTML = ''; };
+function toast(msg, type = 'ok') {
+  const el = document.createElement('div'); el.className = 'toast ' + type; el.textContent = msg;
+  $('#toast-root').appendChild(el); setTimeout(() => el.classList.add('out'), 2600); setTimeout(() => el.remove(), 3000);
+}
+
+function giveModal(pid, key) {
+  const p = getP(pid), T = today();
+  const s = summary(p, T);
+  let opts = s.items.filter(i => ['due', 'overdue', 'soon'].includes(i.status));
+  if (key && !opts.some(i => i.v.key === key)) opts = [s.items.find(i => i.v.key === key), ...opts];
+  modal(`💉 Record vaccination — ${esc(p.name)}`, `
+    <form data-form="give" class="form">
+      <input type="hidden" name="pid" value="${p.id}" />
+      <div class="checks">${opts.map(i => `<label class="check"><input type="checkbox" name="keys" value="${i.v.key}" ${(key ? i.v.key === key : ['due', 'overdue'].includes(i.status)) ? 'checked' : ''} /><span><b>${esc(i.v.name)}</b><small>Due ${fmt(i.due)} · ${esc(i.v.route)}</small></span>${pill(i.status)}</label>`).join('')}</div>
+      <div class="two">
+        <label>Date given<input type="date" name="date" value="${T}" max="${T}" min="${p.dob}" required /></label>
+        <label>Batch / Lot no.<input name="batch" placeholder="Optional" /></label>
+      </div>
+      <label>Notes<input name="notes" placeholder="e.g. No adverse reaction observed" /></label>
+      <div class="actions"><button type="button" class="btn" data-act="closemodal">Cancel</button><button class="btn primary">Mark as given</button></div>
+    </form>`);
+}
+
+function callModal(pid) {
+  const p = getP(pid), T = today();
+  const s = summary(p, T);
+  modal(`📞 Log call — ${esc(p.name)}`, `
+    <div class="call-info"><b>${esc(p.parent)}</b> · ${telLink(p)}<div class="chips">${vaxChips([...s.overdue, ...s.due])}</div></div>
+    <form data-form="call" class="form">
+      <input type="hidden" name="pid" value="${p.id}" />
+      <label>Outcome<select name="outcome" id="outcome" required>
+        <option>Confirmed – will visit</option><option>Rescheduled</option><option>No answer</option><option>Switched off / unreachable</option><option>Wrong number</option><option>Vaccinated elsewhere</option>
+      </select></label>
+      <label id="nextwrap">Visit date<input type="date" name="nextDate" value="${T}" min="${T}" /></label>
+      <label>Note<input name="note" placeholder="Optional" /></label>
+      <div class="actions"><button type="button" class="btn" data-act="closemodal">Cancel</button><button class="btn primary">Save call</button></div>
+    </form>`);
+}
+
+/* ---------- Event handling ---------- */
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-act]');
+  if (!el) return;
+  const act = el.dataset.act, id = el.dataset.id, u = me();
+  if (act !== 'closemodal' && el.tagName === 'TR' && e.target.closest('button,a')) return;
+  switch (act) {
+    case 'nav': closeModal(); go(el.dataset.view); break;
+    case 'logintab': ui.loginTab = el.dataset.tab; render(); break;
+    case 'fill': $('[name=username]').value = el.dataset.u; $('[name=password]').value = el.dataset.p; break;
+    case 'fillparent': $('[name=pid]').value = el.dataset.u; $('[name=phone]').value = el.dataset.p; break;
+    case 'logout': setSession(null); ui.view = null; render(); break;
+    case 'open': if (u && u.role !== 'parent') go('patient', { id }); break;
+    case 'edit': go('edit', { id }); break;
+    case 'give': giveModal(id, el.dataset.key); break;
+    case 'logcall': callModal(id); break;
+    case 'calltab': ui.params.tab = el.dataset.tab; render(); break;
+    case 'closemodal': if (e.target === el || el.classList.contains('x') || el.tagName === 'BUTTON') closeModal(); break;
+    case 'print': window.print(); break;
+    case 'undo': {
+      const p = getP(id), v = SCHEDULE.find(x => x.key === el.dataset.key);
+      if (confirm(`Undo "${v.name}" for ${p.name}?`)) { delete p.doses[v.key]; log(`Removed ${v.name} record for ${p.name} (${p.id})`); save(); render(); toast('Dose record removed', 'warn'); }
+      break;
+    }
+    case 'delpatient': {
+      const p = getP(id);
+      if (confirm(`Permanently delete ${p.name} (${p.id})?`)) { db.patients = db.patients.filter(x => x.id !== id); log(`Deleted patient ${p.name} (${p.id})`); save(); go('patients'); toast('Patient deleted', 'warn'); }
+      break;
+    }
+    case 'deluser': {
+      const x = db.users.find(y => y.id === id);
+      if (confirm(`Remove login for ${x.name}?`)) { db.users = db.users.filter(y => y.id !== id); log(`Removed login ${x.username}`); save(); render(); toast('Login removed', 'warn'); }
+      break;
+    }
+    case 'resetpw': {
+      const x = db.users.find(y => y.id === id);
+      const pw = prompt(`New password for ${x.name}:`, x.password);
+      if (pw && pw.length >= 4) { x.password = pw; log(`Changed password for ${x.username}`); save(); render(); toast('Password updated'); }
+      break;
+    }
+    case 'reset':
+      if (confirm('Reset all data to the original demo patients? All changes will be lost.')) { db = seed(); save(); setSession(session); render(); toast('Demo data restored'); }
+      break;
+    case 'export': exportCSV(); break;
+  }
+});
+
+document.addEventListener('input', e => {
+  if (e.target.id === 'psearch') { ui.params.q = e.target.value; $('#ptable').innerHTML = patientTable(); }
+});
+document.addEventListener('change', e => {
+  if (e.target.id === 'pfilter') { ui.params.f = e.target.value; $('#ptable').innerHTML = patientTable(); }
+  if (e.target.id === 'outcome') {
+    const show = ['Confirmed – will visit', 'Rescheduled'].includes(e.target.value);
+    $('#nextwrap').style.display = show ? '' : 'none';
+  }
+});
+
+document.addEventListener('submit', e => {
+  const form = e.target.closest('form[data-form]');
+  if (!form) return;
+  e.preventDefault();
+  const fd = new FormData(form), d = Object.fromEntries(fd.entries()), u = me();
+  switch (form.dataset.form) {
+    case 'login': {
+      const x = db.users.find(y => y.username.toLowerCase() === d.username.trim().toLowerCase() && y.password === d.password);
+      if (!x) return toast('Invalid username or password', 'err');
+      setSession({ type: 'user', id: x.id }); ui.view = null; render(); toast(`Welcome, ${x.name}`);
+      break;
+    }
+    case 'parentlogin': {
+      const p = db.patients.find(y => y.id.toLowerCase() === d.pid.trim().toLowerCase() && y.phone === d.phone.trim());
+      if (!p) return toast('No patient found with that ID and mobile number', 'err');
+      setSession({ type: 'parent', pid: p.id }); ui.view = null; render(); toast(`Welcome, ${p.parent}`);
+      break;
+    }
+    case 'patient': {
+      const fields = { name: d.name.trim(), dob: d.dob, gender: d.gender, parent: d.parent.trim(), phone: d.phone.trim(), address: d.address.trim(), notes: d.notes.trim() };
+      if (d.id) {
+        const p = getP(d.id); Object.assign(p, fields);
+        log(`Updated details of ${p.name} (${p.id})`); save(); go('patient', { id: p.id }); toast('Patient updated');
+      } else {
+        const p = { id: 'VT-' + db.nextId++, ...fields, doses: {}, calls: [], createdBy: u.name, createdAt: today() };
+        db.patients.push(p); log(`Registered new patient ${p.name} (${p.id})`); save(); go('patient', { id: p.id }); toast(`${p.name} registered as ${p.id}`);
+      }
+      break;
+    }
+    case 'give': {
+      const keys = fd.getAll('keys');
+      if (!keys.length) return toast('Select at least one vaccine', 'err');
+      const p = getP(d.pid);
+      keys.forEach(k => { p.doses[k] = { date: d.date, by: u.name, batch: d.batch.trim(), notes: d.notes.trim() }; });
+      log(`Gave ${keys.map(k => SCHEDULE.find(v => v.key === k).name).join(', ')} to ${p.name} (${p.id})`);
+      save(); closeModal(); render(); toast(`${keys.length} dose(s) recorded for ${p.name}`);
+      break;
+    }
+    case 'call': {
+      const p = getP(d.pid);
+      const withDate = ['Confirmed – will visit', 'Rescheduled'].includes(d.outcome);
+      p.calls.push({ date: today(), by: u.name, outcome: d.outcome, nextDate: withDate ? d.nextDate : '', note: d.note.trim() });
+      log(`Called parent of ${p.name} (${p.id}): ${d.outcome}`);
+      save(); closeModal(); render(); toast('Call logged');
+      break;
+    }
+    case 'user': {
+      if (db.users.some(y => y.username.toLowerCase() === d.username.toLowerCase())) return toast('Username already exists', 'err');
+      db.users.push({ id: uid(), username: d.username.trim(), password: d.password, name: d.name.trim(), role: d.role });
+      log(`Created ${ROLE_LABEL[d.role]} login "${d.username}"`); save(); render(); toast('Login created');
+      break;
+    }
+  }
+});
+
+function exportCSV() {
+  const T = today();
+  const rows = [['ID', 'Name', 'Gender', 'DOB', 'Parent', 'Phone', 'Address', 'Doses given', 'Overdue', 'Next vaccine', 'Next due']];
+  db.patients.forEach(p => { const s = summary(p, T); rows.push([p.id, p.name, p.gender, p.dob, p.parent, p.phone, p.address, s.given, s.overdue.map(i => i.v.name).join('; '), s.next ? s.next.v.name : '', s.next ? s.next.due : '']); });
+  const csv = rows.map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = `vaxtrack-patients-${T}.csv`; a.click();
+}
+
+/* Sync between open tabs */
+window.addEventListener('storage', e => { if (e.key === DB_KEY) { load(); render(); } });
+
+load();
+render();
